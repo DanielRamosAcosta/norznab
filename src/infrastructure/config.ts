@@ -1,8 +1,8 @@
 import z from "zod";
 
 export const ConfigSchema = z.object({
-  // Seed domain; any older domain also works since DonTorrent 301s it to the
-  // current one and the scraper learns the new origin from the response.
+  // Seed domain, last resort at startup after privtr.ee and the stored domain;
+  // any older domain also works since DonTorrent 301s it to the current one.
   DON_TORRENT_BASE_URL: z.string().default("https://dontorrent.bargains"),
   // Max DonTorrent requests in flight. Cloudflare answers 429/403 when a
   // search resolves every edition at once (page + PoW + download each).
@@ -20,6 +20,9 @@ export const ConfigSchema = z.object({
   // retried) instead of pinning the whole search for minutes.
   HTTP3_TIMEOUT_MS: z.coerce.number().default(15_000),
   TMDB_API_KEY: z.string(),
+  // Optional Redis (redis://host:6379) to keep state across restarts — today
+  // the last DonTorrent domain. Without it, that state lives in memory.
+  REDIS_URL: z.url().optional(),
 
   // --- Optional routing (default: everything direct, no proxy needed) ---
   // Any HTTP CONNECT proxy (gluetun, laliga-proxy, …). When set, a source host

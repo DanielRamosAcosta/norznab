@@ -34,16 +34,20 @@ import { LoggerNoop } from "../../../services/LoggerNoop.ts";
 export class DonTorrentScrapper implements DonTorrent {
   private readonly http: HttpClient;
   private readonly logger: Logger;
+  private readonly onDomainChange: (domain: string) => void;
   private baseUrl: string;
 
   constructor(
     http: HttpClient,
     baseUrl = "https://dontorrent.bargains",
     logger: Logger = new LoggerNoop(),
+    /** Called with each new origin learned from a redirect (to persist it). */
+    onDomainChange: (domain: string) => void = () => {},
   ) {
     this.http = http;
     this.baseUrl = baseUrl.replace(/\/$/, "");
     this.logger = logger.forClass(DonTorrentScrapper.name);
+    this.onDomainChange = onDomainChange;
   }
 
   private url(pathOrName: string): string {
@@ -102,6 +106,7 @@ export class DonTorrentScrapper implements DonTorrent {
         to: origin,
       });
       this.baseUrl = origin;
+      this.onDomainChange(origin);
     }
   }
 

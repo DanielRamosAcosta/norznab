@@ -183,6 +183,25 @@ describe("DonTorrentScrapper (dominio dinámico)", () => {
     });
   });
 
+  it("avisa a onDomainChange con cada dominio nuevo, una sola vez", async () => {
+    const { http } = fakeHttp((request) => ({
+      url: request.url.replace("dontorrent.channel", "dontorrent.new"),
+      body: Buffer.from(PAGE_HTML),
+    }));
+    const learned: string[] = [];
+
+    const scrapper = new DonTorrentScrapper(
+      http,
+      "https://dontorrent.channel",
+      new LoggerNoop(),
+      (domain) => learned.push(domain),
+    );
+    await scrapper.search("foo");
+    await scrapper.search("bar");
+
+    expect(learned).toEqual(["https://dontorrent.new"]);
+  });
+
   it("lanza un error con el status cuando la respuesta es 4xx/5xx", async () => {
     const { http } = fakeHttp(() => ({ status: 503, body: Buffer.alloc(0) }));
 
