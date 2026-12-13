@@ -22,6 +22,8 @@ import type { HttpClient } from "../domain/http/HttpClient.ts";
 import type { KeyValueStore } from "../domain/kv/KeyValueStore.ts";
 import { InMemoryKeyValueStore } from "./kv/InMemoryKeyValueStore.ts";
 import { RedisKeyValueStore } from "./kv/RedisKeyValueStore.ts";
+import { connectRedis } from "./kv/redisClient.ts";
+import type { RedisClientType } from "redis";
 import { DonTorrentDomainResolver } from "../domain/providers/dontorrent/DonTorrentDomainResolver.ts";
 import { QuicoHttp3Client } from "./http/QuicoHttp3Client.ts";
 import { FollowRedirectsHttpClient } from "./http/FollowRedirectsHttpClient.ts";
@@ -84,12 +86,31 @@ container.bind(Token.SOURCE_HTTP_CLIENT).toDynamicValue(async (context) => {
   );
 });
 
-// State that survives restarts when REDIS_URL is set; in memory otherwise.
-container.bind(Token.KEY_VALUE_STORE).toDynamicValue(async (context) => {
-  if (!config.REDIS_URL) return new InMemoryKeyValueStore();
-  const logger = await context.getAsync<Logger>(Token.LOGGER);
-  return new RedisKeyValueStore(config.REDIS_URL, logger);
-});
+// Redis client, only with REDIS_URL: connected when first resolved (it fails
+// if Redis is unreachable — `serve.ts` resolves it before listening, so a bad
+// REDIS_URL crashes the container) and destroyed when unbound.
+if (config.REDIS_URL) {
+  const url = config.REDIS_URL;
+  container
+    .bind<RedisClientType>(Token.REDIS_CLIENT)
+    .toDynamicValue(async (context) =>
+      connectRedis(url, await context.getAsync<Logger>(Token.LOGGER)),
+    )
+    .onDeactivation((client) => {
+      client.destroy();
+    });
+}
+
+// State that survives restarts with REDIS_URL; in memory otherwise.
+container
+  .bind(Token.KEY_VALUE_STORE)
+  .toDynamicValue(async (context) =>
+    config.REDIS_URL
+      ? new RedisKeyValueStore(
+          await context.getAsync<RedisClientType>(Token.REDIS_CLIENT),
+        )
+      : new InMemoryKeyValueStore(),
+  );
 
 // DonTorrent — source transport + a concurrency cap so a search's fan-out does
 // not trip Cloudflare's 429s. The starting domain comes from privtr.ee, then

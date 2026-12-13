@@ -184,9 +184,12 @@ built): privtr.ee/@DonTorrent's embedded JSON (`"title":"Dominio Actual","url":�
 `DON_TORRENT_BASE_URL` seed. The scraper's `onDomainChange` (fired by
 `observeDomain` on a 301 to a new origin) stores it again. `KeyValueStore` is
 `RedisKeyValueStore` with `REDIS_URL` (prod: `redis://valkey.databases.svc.cluster.local:6379`,
-Valkey, no auth, no volume), else `InMemoryKeyValueStore`. Redis is a
-perdible cache: ops wait ≤2 s for the connection then throw (node-redis'
-`connect()` never settles while Redis is down, so it is never awaited).
+Valkey, no auth, no volume), else `InMemoryKeyValueStore`. Lifecycle in the
+container: `REDIS_CLIENT` is `connectRedis()` (promise-only; its
+`reconnectStrategy` gives up after 2 quick retries before the first connect, so
+`connect()` settles, and backs off forever afterwards) with `onDeactivation` →
+`destroy()`. `serve.ts` resolves `KEY_VALUE_STORE` before listening: a set but
+unreachable `REDIS_URL` crashes the process (exit 1) on purpose.
 
 DonTorrent's PoW `download_url` is now a path relative to its own host
 (`/descargar.php?…`); it is resolved against the current domain.
