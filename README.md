@@ -169,6 +169,14 @@ ROUTE_ADVISOR_URL=http://laliga-proxy.arr.svc.cluster.local:9090
 > Plain `HTTPS_PROXY`/`NODE_USE_ENV_PROXY` is not supported on purpose — it
 > only covers TCP and would send every request through the VPN, always.
 
+### Startup log
+
+Before taking traffic norznab connects to Redis (if configured) and resolves the
+DonTorrent domain, then logs one `info` line, `norznab started`, with the
+port, the Redis URL and whether it connected, the fallback proxy and route
+advisor URLs (passwords masked) and the DonTorrent settings. If startup fails it
+logs `norznab failed to start` and exits with code 1.
+
 ## Development
 
 ```bash

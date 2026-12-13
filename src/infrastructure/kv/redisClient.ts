@@ -1,6 +1,7 @@
 import { createClient, type RedisClientType } from "redis";
 import type { Logger } from "../../domain/services/Logger.ts";
 import { errorMessage } from "../../domain/utils/errorMessage.ts";
+import { redactUrl } from "../redactUrl.ts";
 
 /**
  * Connects to Redis, or rejects if it can't at startup: a configured but
@@ -39,17 +40,10 @@ export async function connectRedis(
   try {
     await client.connect();
   } catch (error) {
-    throw new Error(`Could not connect to Redis at ${redact(url)}`, {
+    throw new Error(`Could not connect to Redis at ${redactUrl(url)}`, {
       cause: error,
     });
   }
   connected = true;
   return client;
-}
-
-/** The URL without its password, for logs. */
-function redact(url: string): string {
-  const parsed = new URL(url);
-  if (parsed.password) parsed.password = "***";
-  return parsed.href;
 }

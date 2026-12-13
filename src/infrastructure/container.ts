@@ -112,27 +112,51 @@ container
       : new InMemoryKeyValueStore(),
   );
 
+// DonTorrent's starting domain: privtr.ee, then the stored one, then the seed
+// (resolved once — `serve.ts` does it at startup); domains learned from 301s
+// are stored back.
+container
+  .bind(Token.DONTORRENT_DOMAIN_RESOLVER)
+  .toDynamicValue(async (context) => {
+    const [http, store, logger] = await Promise.all([
+      context.getAsync<HttpClient>(Token.SOURCE_HTTP_CLIENT),
+      context.getAsync<KeyValueStore>(Token.KEY_VALUE_STORE),
+      context.getAsync<Logger>(Token.LOGGER),
+    ]);
+    return new DonTorrentDomainResolver(
+      http,
+      store,
+      config.DON_TORRENT_BASE_URL,
+      logger,
+    );
+  });
+container
+  .bind(Token.DONTORRENT_DOMAIN)
+  .toDynamicValue(async (context) =>
+    (
+      await context.getAsync<DonTorrentDomainResolver>(
+        Token.DONTORRENT_DOMAIN_RESOLVER,
+      )
+    ).initialDomain(),
+  );
+
 // DonTorrent — source transport + a concurrency cap so a search's fan-out does
-// not trip Cloudflare's 429s. The starting domain comes from privtr.ee, then
-// the stored one, then the seed; domains learned from 301s are stored.
+// not trip Cloudflare's 429s.
 container.bind(Token.DONTORRENT_SCRAPPER).toDynamicValue(async (context) => {
-  const [http, store, logger] = await Promise.all([
+  const [http, domain, domains, logger] = await Promise.all([
     context.getAsync<HttpClient>(Token.SOURCE_HTTP_CLIENT),
-    context.getAsync<KeyValueStore>(Token.KEY_VALUE_STORE),
+    context.getAsync<string>(Token.DONTORRENT_DOMAIN),
+    context.getAsync<DonTorrentDomainResolver>(
+      Token.DONTORRENT_DOMAIN_RESOLVER,
+    ),
     context.getAsync<Logger>(Token.LOGGER),
   ]);
-  const domains = new DonTorrentDomainResolver(
-    http,
-    store,
-    config.DON_TORRENT_BASE_URL,
-    logger,
-  );
   return new DonTorrentScrapperLocalCache(
     new DonTorrentScrapper(
       new ConcurrencyLimitHttpClient(http, config.DON_TORRENT_MAX_CONCURRENCY),
-      await domains.initialDomain(),
+      domain,
       logger,
-      (domain) => void domains.remember(domain),
+      (learned) => void domains.remember(learned),
     ),
   );
 });
