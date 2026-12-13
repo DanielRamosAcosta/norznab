@@ -19,6 +19,12 @@ import { LoggerPino } from "../domain/services/LoggerPino.ts";
 import type { Logger } from "../domain/services/Logger.ts";
 import { TVMaze } from "../domain/clients/tvmaze/TVMaze.ts";
 import type { HttpClient } from "../domain/http/HttpClient.ts";
+import type { KeyValueStore } from "../domain/kv/KeyValueStore.ts";
+import { InMemoryKeyValueStore } from "./kv/InMemoryKeyValueStore.ts";
+import { RedisKeyValueStore } from "./kv/RedisKeyValueStore.ts";
+import { connectRedis } from "./kv/redisClient.ts";
+import type { RedisClientType } from "redis";
+import { DonTorrentDomainResolver } from "../domain/providers/dontorrent/DonTorrentDomainResolver.ts";
 import { QuicoHttp3Client } from "./http/QuicoHttp3Client.ts";
 import { FollowRedirectsHttpClient } from "./http/FollowRedirectsHttpClient.ts";
 import { ConcurrencyLimitHttpClient } from "./http/ConcurrencyLimitHttpClient.ts";
@@ -80,18 +86,53 @@ container.bind(Token.SOURCE_HTTP_CLIENT).toDynamicValue(async (context) => {
   );
 });
 
-// DonTorrent — source transport (its domain is learned from the 301s) + a
-// concurrency cap so a search's fan-out does not trip Cloudflare's 429s.
+// Redis client, only with REDIS_URL: connected when first resolved (it fails
+// if Redis is unreachable — `serve.ts` resolves it before listening, so a bad
+// REDIS_URL crashes the container) and destroyed when unbound.
+if (config.REDIS_URL) {
+  const url = config.REDIS_URL;
+  container
+    .bind<RedisClientType>(Token.REDIS_CLIENT)
+    .toDynamicValue(async (context) =>
+      connectRedis(url, await context.getAsync<Logger>(Token.LOGGER)),
+    )
+    .onDeactivation((client) => {
+      client.destroy();
+    });
+}
+
+// State that survives restarts with REDIS_URL; in memory otherwise.
+container
+  .bind(Token.KEY_VALUE_STORE)
+  .toDynamicValue(async (context) =>
+    config.REDIS_URL
+      ? new RedisKeyValueStore(
+          await context.getAsync<RedisClientType>(Token.REDIS_CLIENT),
+        )
+      : new InMemoryKeyValueStore(),
+  );
+
+// DonTorrent — source transport + a concurrency cap so a search's fan-out does
+// not trip Cloudflare's 429s. The starting domain comes from privtr.ee, then
+// the stored one, then the seed; domains learned from 301s are stored.
 container.bind(Token.DONTORRENT_SCRAPPER).toDynamicValue(async (context) => {
-  const [http, logger] = await Promise.all([
+  const [http, store, logger] = await Promise.all([
     context.getAsync<HttpClient>(Token.SOURCE_HTTP_CLIENT),
+    context.getAsync<KeyValueStore>(Token.KEY_VALUE_STORE),
     context.getAsync<Logger>(Token.LOGGER),
   ]);
+  const domains = new DonTorrentDomainResolver(
+    http,
+    store,
+    config.DON_TORRENT_BASE_URL,
+    logger,
+  );
   return new DonTorrentScrapperLocalCache(
     new DonTorrentScrapper(
       new ConcurrencyLimitHttpClient(http, config.DON_TORRENT_MAX_CONCURRENCY),
-      config.DON_TORRENT_BASE_URL,
+      await domains.initialDomain(),
       logger,
+      (domain) => void domains.remember(domain),
     ),
   );
 });

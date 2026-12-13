@@ -68,16 +68,35 @@ docker compose up
 Environment variables (see `src/infrastructure/config.ts`). Only
 `TMDB_API_KEY` is required:
 
-| Variable                      | Default                        | Notes                                                                               |
-| ----------------------------- | ------------------------------ | ----------------------------------------------------------------------------------- |
-| `TMDB_API_KEY`                | _required_                     | Resolves tmdbid → title for searches                                                |
-| `DON_TORRENT_BASE_URL`        | `https://dontorrent.bargains`  | Seed domain; any old domain works, it is learned from 301s                          |
-| `DON_TORRENT_MAX_CONCURRENCY` | `2`                            | DonTorrent requests in flight (avoids Cloudflare 429/403)                           |
-| `DON_TORRENT_LINKS`           | `deferred`                     | `deferred` or `eager` — see [DonTorrent download links](#dontorrent-download-links) |
-| `ELITE_TORRENT_BASE_URL`      | `https://www.elitetorrent.com` |                                                                                     |
-| `HTTP3_TIMEOUT_MS`            | `15000`                        | Per-request timeout of the HTTP/3 transport                                         |
+| Variable                      | Default                        | Notes                                                                                                                                  |
+| ----------------------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `TMDB_API_KEY`                | _required_                     | Resolves tmdbid → title for searches                                                                                                   |
+| `DON_TORRENT_BASE_URL`        | `https://dontorrent.bargains`  | Last-resort seed domain — see [DonTorrent domain](#dontorrent-domain)                                                                  |
+| `DON_TORRENT_MAX_CONCURRENCY` | `2`                            | DonTorrent requests in flight (avoids Cloudflare 429/403)                                                                              |
+| `DON_TORRENT_LINKS`           | `deferred`                     | `deferred` or `eager` — see [DonTorrent download links](#dontorrent-download-links)                                                    |
+| `ELITE_TORRENT_BASE_URL`      | `https://www.elitetorrent.com` |                                                                                                                                        |
+| `HTTP3_TIMEOUT_MS`            | `15000`                        | Per-request timeout of the HTTP/3 transport                                                                                            |
+| `REDIS_URL`                   | _unset_                        | Optional Redis/Valkey (`redis://host:6379`) to remember the DonTorrent domain across restarts; if set, it must be reachable at startup |
 
 Make sure outbound **UDP/443** is allowed (HTTP/3 runs over UDP).
+
+### DonTorrent domain
+
+DonTorrent keeps moving to new domains. At startup norznab picks one in this
+order:
+
+1. the **"Dominio Actual"** link on DonTorrent's official page,
+   [privtr.ee/@DonTorrent](https://privtr.ee/@DonTorrent) (over HTTP/3 too);
+2. the **last domain it saw**, if a `REDIS_URL` is configured (it is stored
+   every time DonTorrent redirects to a new domain);
+3. `DON_TORRENT_BASE_URL`.
+
+While running, any redirect to a new domain is followed and remembered.
+
+`REDIS_URL` is optional, but once set it is required: if Redis can't be reached
+at startup, norznab exits with an error (so the container restarts and the
+misconfiguration shows up) instead of silently running without it. If Redis
+goes down later, norznab keeps serving and reconnects in the background.
 
 ### DonTorrent download links
 
