@@ -1,7 +1,7 @@
 import type { ResolutionContext } from "inversify";
-import parseTorrent, { toMagnetURI } from "parse-torrent";
 import { filterEmpty } from "../../utils/filterNull.ts";
 import type { DonTorrentWrapper } from "./DonTorrentWrapper.ts";
+import type { DonTorrentLinker } from "./DonTorrentLinker.ts";
 import { DonTorrentSearchResult } from "./client/models/DonTorrentSearchResult.ts";
 import { Token } from "../../Token.ts";
 import type { TorznabItemMovie } from "../../models/TorznabItemMovie.ts";
@@ -9,21 +9,33 @@ import { toTorznabFormat } from "./toTorznabFormat.ts";
 import type { MovieAdapter } from "../MovieAdapter.ts";
 import { ProviderSource } from "../ProviderSource.ts";
 import { movieSearchTerm } from "../movieSearchTerm.ts";
+import type { Logger } from "../../services/Logger.ts";
+import { LoggerNoop } from "../../services/LoggerNoop.ts";
 
 export class DonTorrentMovieAdapter implements MovieAdapter {
   readonly source = ProviderSource.DONTORRENT;
 
   private readonly donTorrent: DonTorrentWrapper;
+  private readonly linker: DonTorrentLinker;
+  private readonly logger: Logger;
 
   public static async create(context: ResolutionContext) {
-    const wrapper = await context.getAsync<DonTorrentWrapper>(
-      Token.DONTORRENT_WRAPPER,
-    );
-    return new DonTorrentMovieAdapter(wrapper);
+    const [wrapper, linker, logger] = await Promise.all([
+      context.getAsync<DonTorrentWrapper>(Token.DONTORRENT_WRAPPER),
+      context.getAsync<DonTorrentLinker>(Token.DONTORRENT_LINKER),
+      context.getAsync<Logger>(Token.LOGGER),
+    ]);
+    return new DonTorrentMovieAdapter(wrapper, linker, logger);
   }
 
-  constructor(donTorrent: DonTorrentWrapper) {
+  constructor(
+    donTorrent: DonTorrentWrapper,
+    linker: DonTorrentLinker,
+    logger: Logger = new LoggerNoop(),
+  ) {
     this.donTorrent = donTorrent;
+    this.linker = linker;
+    this.logger = logger.forClass(DonTorrentMovieAdapter.name);
   }
 
   async findMovie(movieName: string): Promise<TorznabItemMovie[]> {
@@ -44,14 +56,13 @@ export class DonTorrentMovieAdapter implements MovieAdapter {
     // search — drop it and keep the other editions.
     try {
       const metadata = await this.donTorrent.getMovieMetadata(result.path);
-      const url = await this.donTorrent.contentToUrl(
+      const release = await this.linker.resolve(
         metadata.contentId,
         metadata.table,
       );
-
-      const buffer = await this.donTorrent.download(url);
-      const parsed = await parseTorrent(buffer);
-      const link = toMagnetURI(parsed);
+      const sheetDate = metadata.date
+        ? new Date(`${metadata.date}T00:00:00Z`).toUTCString()
+        : undefined;
 
       return {
         type: "movie",
@@ -61,14 +72,20 @@ export class DonTorrentMovieAdapter implements MovieAdapter {
         // them apart. The site's HTML title parses cleanly in Radarr; the
         // torrent's own info.name does not (bracket-heavy, no year).
         title: `${result.name || movieName} (${metadata.year}) ${toTorznabFormat(metadata.format)}`,
-        link: link,
-        size: "length" in parsed ? (parsed.length ?? 0) : 0,
+        link: release.link,
+        guid: release.guid,
+        // Exact from the torrent when it was fetched (eager links), else the
+        // sheet's approximate size; 0 (unknown) makes Radarr skip its check.
+        size: release.size ?? metadata.size ?? 0,
         category: 2000,
-        pubDate: (
-          ("created" in parsed ? parsed.created : undefined) ?? new Date()
-        ).toUTCString(),
+        pubDate: release.pubDate ?? sheetDate ?? new Date().toUTCString(),
       };
-    } catch {
+    } catch (error) {
+      this.logger.error("DonTorrent movie release failed", {
+        movieName,
+        path: result.path,
+        err: error,
+      });
       return null;
     }
   }

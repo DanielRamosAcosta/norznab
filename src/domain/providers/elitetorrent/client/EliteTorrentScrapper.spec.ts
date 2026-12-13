@@ -1,10 +1,10 @@
 import { describe, it, expect } from "vitest";
 import { EliteTorrentScrapper } from "./EliteTorrentScrapper.ts";
 import type {
-  Http3Client,
-  Http3RequestOptions,
-  Http3Response,
-} from "../../http3/Http3Client.ts";
+  HttpClient,
+  HttpRequest,
+  HttpResponse,
+} from "../../../http/HttpClient.ts";
 
 // base64 x5 (ROT13(...)) of a magnet with a `dn`, as served in the ad-gate link.
 const MAGNET_TOKEN =
@@ -69,14 +69,16 @@ const DETAIL_HTML = `
 
 const NO_DOWNLOAD_HTML = `<h1>Descargar algo por torrent</h1><p>Próximamente</p>`;
 
-function fakeHttp(pages: Record<string, string>): Http3Client {
+function fakeHttp(pages: Record<string, string>): HttpClient {
   return {
-    async send(options: Http3RequestOptions): Promise<Http3Response> {
-      const html = pages[options.path];
-      if (html === undefined) throw new Error(`no fixture for ${options.path}`);
+    async send(request: HttpRequest): Promise<HttpResponse> {
+      const { pathname, search } = new URL(request.url);
+      const path = pathname + search;
+      const html = pages[path];
+      if (html === undefined) throw new Error(`no fixture for ${path}`);
       return {
         status: 200,
-        httpVersion: "3",
+        url: request.url,
         headers: {},
         body: Buffer.from(html, "utf8"),
       };
@@ -86,9 +88,8 @@ function fakeHttp(pages: Record<string, string>): Http3Client {
 
 function scrapper(pages: Record<string, string>) {
   return new EliteTorrentScrapper(
-    "https://www.elitetorrent.com",
-    15_000,
     fakeHttp(pages),
+    "https://www.elitetorrent.com",
   );
 }
 

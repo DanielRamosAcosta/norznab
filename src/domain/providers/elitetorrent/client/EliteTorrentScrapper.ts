@@ -1,9 +1,11 @@
 import type { CheerioAPI } from "cheerio";
 import * as cheerio from "cheerio";
-import { QuicoHttp3Client, type Http3Client } from "../../http3/Http3Client.ts";
+import type { HttpClient } from "../../../http/HttpClient.ts";
 import type { Logger } from "../../../services/Logger.ts";
 import { LoggerNoop } from "../../../services/LoggerNoop.ts";
 import { decodeEliteLink } from "./decodeEliteLink.ts";
+import { parseSpanishSize } from "../../utils/parseSpanishSize.ts";
+import { BROWSER_USER_AGENT } from "../../utils/browserUserAgent.ts";
 import type {
   EliteTorrent,
   EliteTorrentRelease,
@@ -11,30 +13,27 @@ import type {
 } from "./EliteTorrent.ts";
 
 /**
- * Scrapes EliteTorrent over HTTP/3.
+ * Scrapes EliteTorrent through an injected {@link HttpClient}.
  *
- * EliteTorrent is SNI-blocked on TCP (a plain `fetch` is reset with
- * ECONNRESET) but reachable over QUIC, so it uses the HTTP/3 transport.
+ * EliteTorrent is SNI-blocked on TCP, so the composition root wires it to the
+ * HTTP/3 transport — the scraper itself is transport-agnostic.
  * Downloads are hidden behind an `acortame-esto.com` ad-gate, but the token is a
  * purely client-side obfuscation of the real magnet/torrent (see
  * {@link decodeEliteLink}), so the ad-gate is bypassed by decoding locally.
  */
 export class EliteTorrentScrapper implements EliteTorrent {
-  private readonly http: Http3Client;
-  private readonly hostname: string;
+  private readonly http: HttpClient;
   private readonly baseUrl: string;
   private readonly logger: Logger;
 
   constructor(
+    http: HttpClient,
     baseUrl = "https://www.elitetorrent.com",
-    timeout = 15_000,
-    http?: Http3Client,
     logger: Logger = new LoggerNoop(),
   ) {
+    this.http = http;
     this.baseUrl = baseUrl.replace(/\/$/, "");
-    this.hostname = new URL(this.baseUrl).hostname;
-    this.logger = logger;
-    this.http = http ?? new QuicoHttp3Client(timeout, logger);
+    this.logger = logger.forClass(EliteTorrentScrapper.name);
   }
 
   async search(query: string): Promise<EliteTorrentSearchResult[]> {
@@ -102,14 +101,7 @@ export class EliteTorrentScrapper implements EliteTorrent {
   private extractSize($: CheerioAPI): number {
     // The value sits in a sibling text node ("Tamaño: 2 GBs"), so scan the page
     // text rather than a single element.
-    const match = $.root()
-      .text()
-      .match(/Tama[nñ]o:?\s*([0-9.,]+)\s*([GMK])B/i);
-    if (!match) return 0;
-    const value = parseFloat(match[1].replace(",", "."));
-    const unit = match[2].toUpperCase();
-    const factor = unit === "G" ? 1024 ** 3 : unit === "M" ? 1024 ** 2 : 1024;
-    return Math.round(value * factor);
+    return parseSpanishSize($.root().text()) ?? 0;
   }
 
   private extractPubDate($: CheerioAPI): string {
@@ -197,12 +189,10 @@ export class EliteTorrentScrapper implements EliteTorrent {
   private async get(path: string): Promise<string> {
     this.logger.debug("elitetorrent GET", { path });
     const response = await this.http.send({
-      hostname: this.hostname,
-      path,
+      url: `${this.baseUrl}${path}`,
       method: "GET",
       headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:147.0) Gecko/20100101 Firefox/147.0",
+        "User-Agent": BROWSER_USER_AGENT,
         Accept:
           "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
       },

@@ -50,7 +50,11 @@ export class RequestHandler {
     this.logger = logger;
   }
 
-  async handle(request: TorznabRequest): Promise<string> {
+  /**
+   * @param baseUrl origin the request came in on; norznab-relative links
+   * (deferred downloads) are made absolute against it.
+   */
+  async handle(request: TorznabRequest, baseUrl?: string): Promise<string> {
     if (isCapabilitiesRequest(request)) {
       return this.capsHandler.handle();
     }
@@ -58,17 +62,17 @@ export class RequestHandler {
     if (isSearchRequest(request)) {
       const results = await this.searchHandler.handle(request);
       this.logger.info(`Search results: ${JSON.stringify(results)}`);
-      return getTorznabRssXml(results);
+      return getTorznabRssXml(results, baseUrl);
     }
 
     if (isTVSearchRequest(request)) {
       const results = await this.tvSearchHandler.handle(request);
       this.logger.info(`TVSearch results: ${JSON.stringify(results)}`);
-      return getTorznabRssXml(results);
+      return getTorznabRssXml(results, baseUrl);
     }
 
     const results = await this.movieSearchHandler.handle(request);
     this.logger.info(`MovieSearch results: ${JSON.stringify(results)}`);
-    return getTorznabRssXml(results);
+    return getTorznabRssXml(results, baseUrl);
   }
 }

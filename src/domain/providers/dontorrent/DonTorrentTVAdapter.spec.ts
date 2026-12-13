@@ -1,19 +1,29 @@
 import { describe, it, expect, beforeEach } from "vitest";
+import { QuicoHttp3Client } from "../../../infrastructure/http/QuicoHttp3Client.ts";
+import { FollowRedirectsHttpClient } from "../../../infrastructure/http/FollowRedirectsHttpClient.ts";
 import { DonTorrentTVAdapter } from "./DonTorrentTVAdapter.ts";
 import { DonTorrentWrapper } from "./DonTorrentWrapper.ts";
 import { DonTorrentScrapperLocalCache } from "./client/DonTorrentScrapperLocalCache.ts";
 import { LoggerNoop } from "../../services/LoggerNoop.ts";
 import { DonTorrentScrapper } from "./client/DonTorrentScrapper.ts";
 import { SearchCriteriaEpisode, SearchCriteriaSeason } from "./Criterias.ts";
+import { EagerDonTorrentLinker } from "./DonTorrentLinker.ts";
 
 describe("DonTorrentTVAdapter", () => {
   let adapter: DonTorrentTVAdapter;
 
   beforeEach(async () => {
-    adapter = new DonTorrentTVAdapter(
-      new DonTorrentWrapper(
-        new DonTorrentScrapperLocalCache(new DonTorrentScrapper()),
+    // Backed by the local data.json cache; eager links so it checks magnets.
+    const wrapper = new DonTorrentWrapper(
+      new DonTorrentScrapperLocalCache(
+        new DonTorrentScrapper(
+          new FollowRedirectsHttpClient(new QuicoHttp3Client()),
+        ),
       ),
+    );
+    adapter = new DonTorrentTVAdapter(
+      wrapper,
+      new EagerDonTorrentLinker(wrapper),
     );
   });
 

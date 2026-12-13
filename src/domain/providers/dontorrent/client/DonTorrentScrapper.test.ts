@@ -1,10 +1,16 @@
 import { describe, it, expect, beforeEach } from "vitest";
+import { QuicoHttp3Client } from "../../../../infrastructure/http/QuicoHttp3Client.ts";
+import { FollowRedirectsHttpClient } from "../../../../infrastructure/http/FollowRedirectsHttpClient.ts";
 import { DonTorrentScrapper } from "./DonTorrentScrapper.ts";
 import { DonTorrentScrapperLocalCache } from "./DonTorrentScrapperLocalCache.ts";
 import { DonTorrentEpisodeMetadata } from "./models/DonTorrentEpisodeMetadata.ts";
 
 describe("DonTorrentScrapper", () => {
-  const donTorrent = new DonTorrentScrapperLocalCache(new DonTorrentScrapper());
+  const donTorrent = new DonTorrentScrapperLocalCache(
+    new DonTorrentScrapper(
+      new FollowRedirectsHttpClient(new QuicoHttp3Client()),
+    ),
+  );
 
   describe("search", () => {
     it("a specific movie", async () => {

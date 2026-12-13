@@ -126,22 +126,65 @@ DonTorrent (movies + series), EliteTorrent (movies).
 
 > **History.** MarcianoTorrent (website taken down) and wolfmax4k (migrated to
 > `wolftorrent.com` with Cloudflare-Turnstile-gated downloads, not solvable
-> server-side) were both removed in 2026-11. DonTorrent used to run over Tor
-> (clearnet + onion) to dodge an ISP block / Cloudflare 429s; that was also
-> dropped — the current domain (`dontorrent.tips`) is reachable on plain TCP, so
-> it now uses a direct `fetch` (`DonTorrentDomainResolver` via privtr.ee and the
-> onion transport are gone; the domain is still learned from 301s via
-> `observeDomain`).
+> server-side) were both removed in 2026-11. DonTorrent used to run over Tor;
+> that was dropped too (privtr.ee domain resolver and onion transport gone).
 
-The HTTP/3 transport (`QuicoHttp3Client`) is shared at
-`src/domain/providers/http3/Http3Client.ts` — used by any SNI-blocked source
-(currently only EliteTorrent).
+### HTTP transport (`src/domain/http/HttpClient.ts` + `src/infrastructure/http/`)
+
+Scrapers depend only on the `HttpClient` port; the composition root
+(`container.ts`) decides the transport. From both the Mac and the NAS the ISP
+resets TCP TLS handshakes by SNI to DonTorrent, EliteTorrent and privtr.ee, but
+QUIC is not inspected — so those go over `QuicoHttp3Client` (HTTP/3, shared
+`Token.SOURCE_HTTP_CLIENT`, redirects followed on top). TMDB and TVMaze stay on plain TCP (`ky`; TVMaze has no
+HTTP/3). Decorators composed in the container:
+
+- `FollowRedirectsHttpClient` — quico does not follow 3xx. Keeps method + body
+  on 301/302 (DonTorrent 301s its search POST to the new domain) and exposes the
+  final `url`, from which `DonTorrentScrapper.observeDomain` learns the domain.
+- `ConcurrencyLimitHttpClient` — caps DonTorrent requests in flight
+  (`DON_TORRENT_MAX_CONCURRENCY`); resolving every edition at once
+  (page + PoW generate + validate + download each) trips Cloudflare 429/403s.
+
+**Optional routing around LaLiga IP blocks** (default: none — HTTP/3 direct
+only). On match days Spanish ISPs IP-block some Cloudflare ranges
+(DonTorrent's `188.114.96.0/23`); no protocol helps, only egressing elsewhere
+(VPN). `SOURCE_HTTP_CLIENT` becomes a `RoutingHttpClient` (direct = HTTP/3,
+proxy = `UndiciHttpClient` TCP via CONNECT) when `FALLBACK_PROXY_URL` is set:
+
+- With a proxy, quico is built with `retries: 0`: a failed HTTP/3 attempt goes
+  straight to the proxy instead of retrying 3 × `HTTP3_TIMEOUT_MS` first.
+- `CircuitBreakerRouteDecider` — a connection failure (`HttpConnectionError`,
+  never an HTTP status) on the direct path retries once via the proxy and keeps
+  that host on the proxy for `ROUTE_BREAKER_OPEN_MS`, then probes direct again.
+- `ProxyAdvisorRouteDecider` (`ROUTE_ADVISOR_URL`, laliga-proxy `:9090`) — asks
+  `GET /v1/route?host=` up front (cached per `max-age`): `upstream` → proxy,
+  otherwise the breaker decides. Hosts outside the blocked ranges
+  (EliteTorrent) stay on HTTP/3 during matches. Advisor down/stale → breaker.
+
+Env-var proxies (`NODE_USE_ENV_PROXY`) can't do this: they only cover TCP
+(fetch/http), not quico's UDP, and "always via VPN" costs ~8 s per request.
+
+**Deferred download links** (`DON_TORRENT_LINKS=deferred`, default). DonTorrent
+caps PoW downloads per IP (`captcha_required` past it), so searches don't solve
+the PoW: `DonTorrentLinker` (`DeferredDonTorrentLinker`) returns a
+norznab-relative `/download/dontorrent?tabla=&id=` link, made absolute against
+the `/api` request origin in `getTorznabRssXml`. `GET /download/dontorrent`
+(`DonTorrentDownloadHandler`, route registered on `DONTORRENT_DOWNLOAD_PATH`)
+solves the PoW on grab and returns the `.torrent`
+bytes; a refused PoW (`DonTorrentDownloadUnavailableError`, a domain
+`DownloadUnavailableError`) → `503` + `Retry-After`; a non-torrent body →
+`NotATorrentError` from `DonTorrentScrapper.download` (both link modes). Movie size/date come from the sheet's commented-out `Tamaño:` /
+`Fecha:`; TV episodes have size 0 (Sonarr/Radarr skip the size check for 0).
+`eager` = old behaviour (magnet + exact size, one PoW per result). guid is
+`dontorrent:<tabla>:<id>` in both modes.
+
+DonTorrent's PoW `download_url` is now a path relative to its own host
+(`/descargar.php?…`); it is resolved against the current domain.
 
 ### EliteTorrent (`src/domain/providers/elitetorrent/`)
 
-WordPress site, movies only. SNI-blocked on TCP (plain `fetch` → `ECONNRESET`),
-so it uses the shared HTTP/3 transport — QUIC/UDP is not filtered by the DPI.
-Search is
+WordPress site, movies only. SNI-blocked on TCP, so it is wired to the shared
+HTTP/3 transport. Search is
 `GET /?s=<query>`; results are poster anchors under `.imagen`. Downloads sit
 behind an `acortame-esto.com/s.php?i=<token>` ad-gate, but the token is a
 client-side obfuscation — `base64`×N wrapping a `ROT13` payload — of the real

@@ -1,5 +1,3 @@
-import type { KyInstance } from "ky";
-import ky from "ky";
 import type { CheerioAPI } from "cheerio";
 import * as cheerio from "cheerio";
 import { parseDonTorrentMediaType } from "./models/DonTorrentMediaType.ts";
@@ -13,70 +11,89 @@ import type {
   DonTorrentPageableMeta,
 } from "./models/DonTorrentPageable.ts";
 import type { DonTorrent } from "./DonTorrent.ts";
+import { DonTorrentDownloadUnavailableError } from "./DonTorrentDownloadUnavailableError.ts";
+import { NotATorrentError } from "./NotATorrentError.ts";
+import { parseSpanishSize } from "../../utils/parseSpanishSize.ts";
+import { BROWSER_USER_AGENT } from "../../utils/browserUserAgent.ts";
+import type {
+  HttpClient,
+  HttpRequest,
+  HttpResponse,
+} from "../../../http/HttpClient.ts";
 import type { Logger } from "../../../services/Logger.ts";
 import { LoggerNoop } from "../../../services/LoggerNoop.ts";
 
-type FetchLike = (
-  input: string | URL | Request,
-  init?: RequestInit,
-) => Promise<Response>;
-
-export interface DonTorrentScrapperOptions {
-  fetch?: FetchLike;
-  logger?: Logger;
-}
-
+/**
+ * Scrapes DonTorrent through an injected {@link HttpClient}.
+ *
+ * DonTorrent is SNI-blocked on TCP from the NAS, so the composition root wires
+ * it to HTTP/3 behind a redirect follower. The domain starts from the
+ * configured seed and is updated in place whenever a response comes back from
+ * a different origin (DonTorrent 301s every old domain to the current one).
+ */
 export class DonTorrentScrapper implements DonTorrent {
-  public static create() {
-    return new DonTorrentScrapper();
-  }
-
-  private client: KyInstance;
-  private readonly fetchImpl: FetchLike;
+  private readonly http: HttpClient;
   private readonly logger: Logger;
   private baseUrl: string;
 
-  private static readonly PAGE_SIZE = 30;
-
   constructor(
-    baseUrl = "https://dontorrent.tips",
-    timeout = 30_000,
-    options: DonTorrentScrapperOptions = {},
+    http: HttpClient,
+    baseUrl = "https://dontorrent.bargains",
+    logger: Logger = new LoggerNoop(),
   ) {
+    this.http = http;
     this.baseUrl = baseUrl.replace(/\/$/, "");
-    this.logger = (options.logger ?? new LoggerNoop()).forClass(
-      DonTorrentScrapper.name,
-    );
-    this.fetchImpl = this.withDomainObservation(options.fetch ?? fetch);
-    this.client = ky.create({
-      retry: 0,
-      timeout,
-      fetch: this.fetchImpl,
-    });
+    this.logger = logger.forClass(DonTorrentScrapper.name);
   }
 
-  private withDomainObservation(inner: FetchLike): FetchLike {
-    return async (input, init) => {
-      const response = await inner(input, init);
-      this.observeDomain(response.url);
-      return response;
-    };
-  }
-
-  // The domain starts from the configured seed and is updated in place by
-  // observeDomain whenever DonTorrent 301-redirects to a new domain.
   private url(pathOrName: string): string {
     return new URL(pathOrName, `${this.baseUrl}/`).href;
   }
 
-  private observeDomain(responseUrl: string): void {
-    if (!responseUrl) {
-      return;
+  private async send(request: HttpRequest): Promise<HttpResponse> {
+    const response = await this.http.send({
+      ...request,
+      headers: { "user-agent": BROWSER_USER_AGENT, ...request.headers },
+    });
+    this.observeDomain(response.url);
+    if (response.status >= 400) {
+      throw new Error(
+        `DonTorrent ${request.method ?? "GET"} ${request.url} → HTTP ${response.status}`,
+      );
     }
+    return response;
+  }
+
+  private async html(request: HttpRequest): Promise<CheerioAPI> {
+    return (await this.page(request)).$;
+  }
+
+  /** The page parsed, plus its raw HTML (comments included). */
+  private async page(
+    request: HttpRequest,
+  ): Promise<{ $: CheerioAPI; raw: string }> {
+    const raw = (await this.send(request)).body.toString("utf8");
+    return { $: cheerio.load(raw), raw };
+  }
+
+  private async postJson<T>(path: string, payload: unknown): Promise<T> {
+    const response = await this.send({
+      url: this.url(path),
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    return JSON.parse(response.body.toString("utf8")) as T;
+  }
+
+  private observeDomain(responseUrl: string): void {
     let origin: string;
     try {
       origin = new URL(responseUrl).origin;
     } catch {
+      this.logger.warn("DonTorrent response with unparseable url", {
+        url: responseUrl,
+      });
       return;
     }
     if (origin !== this.baseUrl) {
@@ -97,12 +114,12 @@ export class DonTorrentScrapper implements DonTorrent {
     form.append("Buscar", "Buscar");
     form.append("p", (page + 1).toString()); // API is 1-indexed
 
-    const response = await this.client.post(this.url("buscar"), {
-      body: form,
+    const $ = await this.html({
+      url: this.url("buscar"),
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
     });
-
-    const html = await response.text();
-    const $ = cheerio.load(html);
 
     const items = this.extractSearchElements($);
     return {
@@ -120,8 +137,13 @@ export class DonTorrentScrapper implements DonTorrent {
       return { page, size, hasNext: false };
     }
 
+    // With a single page of results the site renders no paginator at all.
+    // An absent `li:last-child` must not read as "next enabled" (Cheerio's
+    // hasClass on an empty set is false) — and since the site ignores `p` past
+    // the last page, that used to re-fetch the same page MAX_PAGES times.
     const lastPageItem = $("nav.page-navigator li:last-child");
-    const hasNext = !lastPageItem.hasClass("disabled");
+    const hasNext =
+      lastPageItem.length > 0 && !lastPageItem.hasClass("disabled");
 
     return {
       page,
@@ -152,9 +174,7 @@ export class DonTorrentScrapper implements DonTorrent {
   async getShowSeasonMetadata(
     path: string,
   ): Promise<DonTorrentShowSeasonMetadata> {
-    const response = await this.client.get(this.url(path));
-    const html = await response.text();
-    const $ = cheerio.load(html);
+    const $ = await this.html({ url: this.url(path) });
 
     const name = $("h2.descargarTitulo").text().trim();
     const formatText = $("p:contains('Formato:')")
@@ -185,9 +205,7 @@ export class DonTorrentScrapper implements DonTorrent {
   }
 
   async getMovieMetadata(path: string): Promise<DonTorrentMovieMetadata> {
-    const response = await this.client.get(this.url(path));
-    const html = await response.text();
-    const $ = cheerio.load(html);
+    const { $, raw } = await this.page({ url: this.url(path) });
     const downloadButton = $("[data-content-id]").first();
     const contentId = parseInt(downloadButton.data("content-id") as string);
     const table = downloadButton.data("tabla") as string;
@@ -199,12 +217,18 @@ export class DonTorrentScrapper implements DonTorrent {
       .trim();
     const format = parseDonTorrentFormat(formatText);
 
+    // Size and date are still in the sheet, but commented out
+    // (`<!--<p><b>Tamaño:</b> 27,3 GB</p>-->`), so read the raw HTML: `.text()`
+    // skips comments. Used when the torrent itself is not fetched (deferred
+    // links); null if the site drops them.
     return {
       contentId,
       table,
       title,
       year,
       format,
+      size: parseSpanishSize(raw),
+      date: parseSheetDate(raw),
     };
   }
 
@@ -212,29 +236,26 @@ export class DonTorrentScrapper implements DonTorrent {
     const challenge = await this.generateChallenge(contentId, table);
     const nonce = await this.computeProofOfWork(challenge, 3);
     const downloadPath = await this.validateChallenge(challenge, nonce);
-    return "http:" + downloadPath;
+    // The site returns the path relative to its own host ("/descargar.php?…");
+    // older builds returned a protocol-relative "//host/…". Resolving against
+    // the current domain handles both (it used to be `"http:" + path`, which
+    // turned the relative form into the broken "http:/descargar.php…").
+    return this.url(downloadPath);
   }
 
   private async generateChallenge(
     contentId: number,
     table: string,
   ): Promise<string> {
-    const generateResponse = await this.client.post(
-      this.url("api_validate_pow.php"),
-      {
-        json: {
-          action: "generate",
-          content_id: contentId,
-          tabla: table,
-        },
-      },
-    );
-
-    const generateResult = await generateResponse.json<{
+    const generateResult = await this.postJson<{
       success: boolean;
       challenge: string;
       error?: string;
-    }>();
+    }>("api_validate_pow.php", {
+      action: "generate",
+      content_id: contentId,
+      tabla: table,
+    });
 
     if (!generateResult.success) {
       throw new Error(generateResult.error || "Error generando challenge");
@@ -244,15 +265,7 @@ export class DonTorrentScrapper implements DonTorrent {
   }
 
   private async validateChallenge(challenge: string, nonce: number) {
-    const response = await this.client.post(this.url("api_validate_pow.php"), {
-      json: {
-        action: "validate",
-        challenge: challenge,
-        nonce: nonce,
-      },
-    });
-
-    const data = await response.json<{
+    const data = await this.postJson<{
       success: boolean;
       download_url?: string;
       status?: string;
@@ -260,13 +273,22 @@ export class DonTorrentScrapper implements DonTorrent {
       captcha_image?: string;
       message?: string;
       wait_minutes?: number;
-    }>();
+    }>("api_validate_pow.php", {
+      action: "validate",
+      challenge: challenge,
+      nonce: nonce,
+    });
 
-    if (!data.success) {
-      throw new Error("Error performing pow validation: " + data.status);
+    if (!data.success || !data.download_url) {
+      throw new DonTorrentDownloadUnavailableError({
+        status: data.status,
+        error: data.error,
+        message: data.message,
+        waitMinutes: data.wait_minutes,
+      });
     }
 
-    return data.download_url as string;
+    return data.download_url;
   }
 
   private async sha256(message: string) {
@@ -293,8 +315,18 @@ export class DonTorrentScrapper implements DonTorrent {
   }
 
   async download(url: string) {
-    const response = await this.fetchImpl(url);
-    const arrayBuffer = await response.arrayBuffer();
-    return Buffer.from(arrayBuffer);
+    const { body } = await this.send({ url });
+    // A 200 can still be an HTML challenge page: refuse it here, the one place
+    // that knows the body must be a torrent (bencoded dictionaries start "d").
+    if (body[0] !== 0x64) {
+      throw new NotATorrentError(url, body.subarray(0, 40).toString("utf8"));
+    }
+    return body;
   }
+}
+
+/** `Fecha:</b> 2019-02-07` → the date as written (YYYY-MM-DD). */
+export function parseSheetDate(html: string): string | null {
+  const match = html.match(/Fecha:\s*(?:<\/b>)?\s*(\d{4}-\d{2}-\d{2})/i);
+  return match ? match[1] : null;
 }

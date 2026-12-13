@@ -9,13 +9,20 @@ Built with Hono on Node.js 24 (native TypeScript, ES modules).
 
 ## Sources
 
-Each source is scraped by its own adapter. Because several sites block plain HTTP
-at the network level, some use bespoke transports:
+Each source is scraped by its own adapter:
 
-| Source           | Content         | Transport                          |
-| ---------------- | --------------- | ---------------------------------- |
-| **DonTorrent**   | movies + series | plain `fetch` (HTTPS)              |
-| **EliteTorrent** | movies          | HTTP/3 / QUIC (TCP is SNI-blocked) |
+| Source           | Content         | Transport     |
+| ---------------- | --------------- | ------------- |
+| **DonTorrent**   | movies + series | HTTP/3 (QUIC) |
+| **EliteTorrent** | movies          | HTTP/3 (QUIC) |
+
+### Why HTTP/3
+
+Spanish ISPs block these sites by inspecting the SNI of the TLS handshake on
+TCP: a plain HTTPS request is reset before it gets an answer. QUIC (UDP/443) is
+not inspected, so norznab talks HTTP/3 to the torrent sites and gets through
+**with no VPN or proxy** — this works out of the box. Metadata APIs (TMDB,
+TVMaze) are not blocked and use plain HTTPS.
 
 ## One indexer per source (API key = source)
 
@@ -58,15 +65,90 @@ docker compose up
 
 ## Configuration
 
-Environment variables (see `src/infrastructure/config.ts`):
+Environment variables (see `src/infrastructure/config.ts`). Only
+`TMDB_API_KEY` is required:
 
-| Variable                        | Default                        | Notes                                     |
-| ------------------------------- | ------------------------------ | ----------------------------------------- |
-| `TMDB_API_KEY`                  | _required_                     | Resolves tmdbid → title for searches      |
-| `DON_TORRENT_BASE_URL`          | `https://dontorrent.tips`      | Seed domain; updated from 301s at runtime |
-| `ELITE_TORRENT_BASE_URL`        | `https://www.elitetorrent.com` |                                           |
-| `ELITE_TORRENT_HTTP_TIMEOUT_MS` | `15000`                        | Per-request timeout for the HTTP/3 source |
-| `REQUEST_TIMEOUT_MS`            | `30000`                        |                                           |
+| Variable                      | Default                        | Notes                                                                               |
+| ----------------------------- | ------------------------------ | ----------------------------------------------------------------------------------- |
+| `TMDB_API_KEY`                | _required_                     | Resolves tmdbid → title for searches                                                |
+| `DON_TORRENT_BASE_URL`        | `https://dontorrent.bargains`  | Seed domain; any old domain works, it is learned from 301s                          |
+| `DON_TORRENT_MAX_CONCURRENCY` | `2`                            | DonTorrent requests in flight (avoids Cloudflare 429/403)                           |
+| `DON_TORRENT_LINKS`           | `deferred`                     | `deferred` or `eager` — see [DonTorrent download links](#dontorrent-download-links) |
+| `ELITE_TORRENT_BASE_URL`      | `https://www.elitetorrent.com` |                                                                                     |
+| `HTTP3_TIMEOUT_MS`            | `15000`                        | Per-request timeout of the HTTP/3 transport                                         |
+
+Make sure outbound **UDP/443** is allowed (HTTP/3 runs over UDP).
+
+### DonTorrent download links
+
+DonTorrent hides each torrent behind a proof-of-work and **caps downloads per
+IP** (past it, it answers `captcha_required`). So norznab doesn't fetch the
+torrents while searching; by default (`DON_TORRENT_LINKS=deferred`) each result
+links back to norznab itself:
+
+```
+http://<norznab-host>:3000/download/dontorrent?tabla=peliculas&id=20501
+```
+
+When Radarr/Sonarr grab a release, norznab solves the proof-of-work, downloads
+the `.torrent` and returns it. One proof-of-work per grab instead of one per
+search result — searches are much faster and the quota lasts.
+
+- The link uses the same host the \*arr used to reach `/api`, so there is
+  nothing to configure: if the \*arr can search, it can download.
+- Sizes come from the site's sheet (approximate) for movies and are unknown for
+  TV episodes. Radarr/Sonarr accept an unknown size and just skip their size
+  limits for that release.
+- If DonTorrent refuses the download (quota/captcha), norznab answers `503`
+  with `Retry-After`; the \*arr marks the grab as failed and can try another
+  release.
+
+`DON_TORRENT_LINKS=eager` restores the old behaviour: every result is resolved
+while searching and returned as a magnet with its exact size — slower searches
+that burn the download quota much faster.
+
+### Optional: getting through LaLiga blocks
+
+During football matches, Spanish ISPs block whole Cloudflare IP ranges by
+court order (LaLiga) — DonTorrent sits in one of them. That is an IP block, so
+no protocol helps: the only way through is to leave from another IP, i.e. a
+VPN. If you have one exposed as an HTTP proxy (for example
+[gluetun](https://github.com/qdm12/gluetun) with `HTTPPROXY=on`), norznab can
+fall back to it **only when needed**:
+
+| Variable                    | Default  | Notes                                                                                                                                                |
+| --------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FALLBACK_PROXY_URL`        | _unset_  | HTTP (CONNECT) proxy to use when a site is unreachable directly                                                                                      |
+| `FALLBACK_PROXY_TIMEOUT_MS` | `30000`  | Per-request timeout through the proxy (VPNs are slow)                                                                                                |
+| `ROUTE_BREAKER_OPEN_MS`     | `300000` | How long a host stays on the proxy after a direct failure before retrying                                                                            |
+| `ROUTE_ADVISOR_URL`         | _unset_  | A [laliga-proxy](https://github.com/DanielRamosAcosta/laliga-proxy) status endpoint, to know about blocks ahead of time (needs `FALLBACK_PROXY_URL`) |
+
+How it behaves:
+
+- **Nothing set** — HTTP/3 direct only. Works every day except during a LaLiga
+  block, when DonTorrent is unreachable.
+- **`FALLBACK_PROXY_URL` only** — HTTP/3 direct by default. When a site stops
+  answering (connection failure, never an HTTP error), the request is retried
+  through the proxy and that site stays on the proxy for
+  `ROUTE_BREAKER_OPEN_MS`; then direct is tried again. Each block costs one
+  slow failed attempt (~15 s); sites that are not blocked stay on HTTP/3.
+- **Plus `ROUTE_ADVISOR_URL`** — norznab asks
+  [laliga-proxy](https://github.com/DanielRamosAcosta/laliga-proxy) which
+  sites it would route through the VPN right now (`GET /v1/route?host=`), so
+  blocked sites go to the proxy without failing first. If laliga-proxy is down,
+  norznab falls back to the behaviour above.
+
+Example with laliga-proxy in Kubernetes:
+
+```bash
+FALLBACK_PROXY_URL=http://laliga-proxy.arr.svc.cluster.local:8888
+ROUTE_ADVISOR_URL=http://laliga-proxy.arr.svc.cluster.local:9090
+```
+
+> Use a proxy that tunnels through a VPN. A proxy that goes out through the
+> same ISP connection doesn't help: TCP to these sites is SNI-blocked anyway.
+> Plain `HTTPS_PROXY`/`NODE_USE_ENV_PROXY` is not supported on purpose — it
+> only covers TCP and would send every request through the VPN, always.
 
 ## Development
 
