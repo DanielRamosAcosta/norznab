@@ -1,6 +1,7 @@
 import type { ResolutionContext } from "inversify";
 import { Token } from "../../Token.ts";
 import type { DonTorrent } from "./client/DonTorrent.ts";
+import type { DonTorrentSearchResult } from "./client/models/DonTorrentSearchResult.ts";
 
 // DonTorrent sits behind Cloudflare, so hammering it with back-to-back page
 // requests invites a 429. A small gap between pages and a depth cap keep the
@@ -34,9 +35,9 @@ export class DonTorrentWrapper {
     return this.scrapper.search(query, page);
   }
 
-  async searchAll(query: string, page = 0) {
+  async searchAll(query: string, page = 0): Promise<DonTorrentSearchResult[]> {
     const seen = new Set<string>();
-    const items: Awaited<ReturnType<DonTorrent["search"]>>["items"] = [];
+    const items: DonTorrentSearchResult[] = [];
 
     for (let current = page; current < MAX_PAGES; current++) {
       if (current > page) {
@@ -71,5 +72,14 @@ export class DonTorrentWrapper {
 
   download(url: string) {
     return this.scrapper.download(url);
+  }
+
+  /** Solve the PoW for a release and download its `.torrent`. */
+  async fetchTorrent(
+    contentId: number,
+    table: string,
+  ): Promise<{ url: string; body: Buffer }> {
+    const url = await this.scrapper.contentToUrl(contentId, table);
+    return { url, body: await this.scrapper.download(url) };
   }
 }

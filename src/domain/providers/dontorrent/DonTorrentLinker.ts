@@ -58,9 +58,8 @@ export class EagerDonTorrentLinker implements DonTorrentLinker {
   }
 
   async resolve(contentId: number, table: string): Promise<DonTorrentRelease> {
-    const url = await this.donTorrent.contentToUrl(contentId, table);
-    const buffer = await this.donTorrent.download(url);
-    const parsed = await parseTorrent(buffer);
+    const { body } = await this.donTorrent.fetchTorrent(contentId, table);
+    const parsed = await parseTorrent(body);
 
     return {
       link: toMagnetURI(parsed),

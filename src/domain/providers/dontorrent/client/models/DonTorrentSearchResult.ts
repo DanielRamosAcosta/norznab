@@ -6,7 +6,8 @@ import type { Logger } from "../../../../services/Logger.ts";
 import type { DonTorrentMediaType } from "./DonTorrentMediaType.ts";
 import { isTVShow as typeIsTVShow } from "./DonTorrentMediaType.ts";
 import { isMovie as typeIsMovie } from "./DonTorrentMediaType.ts";
-import { toEntry } from "./DonTorrentShowSeasonMetadata.ts";
+import { EpisodeEntry } from "./EpisodeEntry.ts";
+import { filterEmpty } from "../../../../utils/filterNull.ts";
 import { ResultSeason } from "./ResultSeason.ts";
 
 export class DonTorrentSearchResult {
@@ -49,7 +50,7 @@ export class DonTorrentSearchResult {
     const items = await Promise.all(
       showMetadata.episodes.map(async (episode) => {
         try {
-          const entry = toEntry(episode, showMetadata.format);
+          const entry = EpisodeEntry.parse(episode, showMetadata.format);
           if (!entry.matches(criteria)) return null;
           return await entry.toTorznab(linker, criteria.name);
         } catch (error) {
@@ -64,6 +65,6 @@ export class DonTorrentSearchResult {
       }),
     );
 
-    return items.filter((item): item is TorznabItemTV => item !== null);
+    return filterEmpty(items);
   }
 }

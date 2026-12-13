@@ -5,11 +5,8 @@
  * even a 429 or a 5xx, means the path works and is returned, not thrown.
  */
 export class HttpConnectionError extends Error {
-  readonly url: string;
-
-  constructor(url: string, message: string, options?: { cause?: unknown }) {
+  constructor(message: string, options?: { cause?: unknown }) {
     super(message, options);
     this.name = "HttpConnectionError";
-    this.url = url;
   }
 }

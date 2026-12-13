@@ -5,6 +5,7 @@ import type {
   HttpResponse,
 } from "../../domain/http/HttpClient.ts";
 import { HttpConnectionError } from "../../domain/http/HttpConnectionError.ts";
+import { errorMessage } from "../../domain/utils/errorMessage.ts";
 import type { Logger } from "../../domain/services/Logger.ts";
 import { LoggerNoop } from "../../domain/services/LoggerNoop.ts";
 
@@ -62,8 +63,7 @@ export class QuicoHttp3Client implements HttpClient {
       } catch (error) {
         lastError = error;
         if (attempt < this.retries) {
-          const message =
-            error instanceof Error ? error.message : String(error);
+          const message = errorMessage(error);
           this.logger.warn("h3 request retry", { id, attempt, err: message });
           // A timeout is the signature of a stale pooled QUIC connection (a
           // fresh process never stalls); recycle so the retry reconnects fresh.
@@ -78,9 +78,9 @@ export class QuicoHttp3Client implements HttpClient {
 
     // quico only fails before an HTTP answer (connect, QUIC handshake,
     // timeout), so every final failure is a connection error.
-    const message =
-      lastError instanceof Error ? lastError.message : String(lastError);
-    throw new HttpConnectionError(request.url, message, { cause: lastError });
+    throw new HttpConnectionError(errorMessage(lastError), {
+      cause: lastError,
+    });
   }
 
   /**
@@ -105,7 +105,7 @@ export class QuicoHttp3Client implements HttpClient {
       this.logger.warn("h3 recycled QUIC connections (stale pool recovery)");
     } catch (error) {
       this.logger.warn("h3 recycle failed", {
-        err: error instanceof Error ? error.message : String(error),
+        err: errorMessage(error),
       });
     }
   }
@@ -142,7 +142,7 @@ export class QuicoHttp3Client implements HttpClient {
         {
           hostname: url.hostname,
           port: url.port ? Number(url.port) : undefined,
-          path: url.pathname + url.search,
+          path: meta.path,
           method,
           headers,
         },

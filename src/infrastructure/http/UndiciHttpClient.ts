@@ -5,6 +5,7 @@ import type {
   HttpResponse,
 } from "../../domain/http/HttpClient.ts";
 import { HttpConnectionError } from "../../domain/http/HttpConnectionError.ts";
+import { errorMessage } from "../../domain/utils/errorMessage.ts";
 
 export interface UndiciHttpClientOptions {
   /** HTTP proxy (CONNECT) to tunnel through, e.g. `http://laliga-proxy:8888`. */
@@ -32,9 +33,8 @@ export class UndiciHttpClient implements HttpClient {
   }
 
   async send(req: HttpRequest): Promise<HttpResponse> {
-    let response: Dispatcher.ResponseData;
     try {
-      response = await request(req.url, {
+      const response = await request(req.url, {
         dispatcher: this.dispatcher,
         method: req.method ?? "GET",
         headers: req.headers,
@@ -42,31 +42,16 @@ export class UndiciHttpClient implements HttpClient {
         headersTimeout: this.timeoutMs,
         bodyTimeout: this.timeoutMs,
       });
+      // Reading the body can still die mid-stream (reset, body timeout).
+      const body = Buffer.from(await response.body.arrayBuffer());
+      return {
+        status: response.statusCode,
+        url: req.url,
+        headers: response.headers,
+        body,
+      };
     } catch (error) {
-      throw new HttpConnectionError(
-        req.url,
-        error instanceof Error ? error.message : String(error),
-        { cause: error },
-      );
+      throw new HttpConnectionError(errorMessage(error), { cause: error });
     }
-
-    // Reading the body can still die mid-stream (reset, body timeout).
-    let body: Buffer;
-    try {
-      body = Buffer.from(await response.body.arrayBuffer());
-    } catch (error) {
-      throw new HttpConnectionError(
-        req.url,
-        error instanceof Error ? error.message : String(error),
-        { cause: error },
-      );
-    }
-
-    return {
-      status: response.statusCode,
-      url: req.url,
-      headers: response.headers,
-      body,
-    };
   }
 }

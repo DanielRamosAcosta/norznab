@@ -50,9 +50,8 @@ function wrapper(scrapper: DonTorrent) {
 
 function capturingLogger() {
   const errors: Array<[string, unknown]> = [];
+  // LoggerNoop's forClass/forMethod return `this`, so the override survives.
   const logger: Logger = Object.assign(new LoggerNoop(), {
-    forClass: () => logger,
-    forMethod: () => logger,
     error: (msg: string, obj?: unknown) => errors.push([msg, obj]),
   });
   return { logger, errors };

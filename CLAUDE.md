@@ -135,7 +135,7 @@ Scrapers depend only on the `HttpClient` port; the composition root
 (`container.ts`) decides the transport. From both the Mac and the NAS the ISP
 resets TCP TLS handshakes by SNI to DonTorrent, EliteTorrent and privtr.ee, but
 QUIC is not inspected — so those go over `QuicoHttp3Client` (HTTP/3, shared
-`Token.HTTP3_CLIENT`). TMDB and TVMaze stay on plain TCP (`ky`; TVMaze has no
+`Token.SOURCE_HTTP_CLIENT`, redirects followed on top). TMDB and TVMaze stay on plain TCP (`ky`; TVMaze has no
 HTTP/3). Decorators composed in the container:
 
 - `FollowRedirectsHttpClient` — quico does not follow 3xx. Keeps method + body
@@ -151,6 +151,8 @@ only). On match days Spanish ISPs IP-block some Cloudflare ranges
 (VPN). `SOURCE_HTTP_CLIENT` becomes a `RoutingHttpClient` (direct = HTTP/3,
 proxy = `UndiciHttpClient` TCP via CONNECT) when `FALLBACK_PROXY_URL` is set:
 
+- With a proxy, quico is built with `retries: 0`: a failed HTTP/3 attempt goes
+  straight to the proxy instead of retrying 3 × `HTTP3_TIMEOUT_MS` first.
 - `CircuitBreakerRouteDecider` — a connection failure (`HttpConnectionError`,
   never an HTTP status) on the direct path retries once via the proxy and keeps
   that host on the proxy for `ROUTE_BREAKER_OPEN_MS`, then probes direct again.
@@ -166,10 +168,12 @@ Env-var proxies (`NODE_USE_ENV_PROXY`) can't do this: they only cover TCP
 caps PoW downloads per IP (`captcha_required` past it), so searches don't solve
 the PoW: `DonTorrentLinker` (`DeferredDonTorrentLinker`) returns a
 norznab-relative `/download/dontorrent?tabla=&id=` link, made absolute against
-the `/api` request origin in `getTorznabRssXml`. `GET /download/:source`
-(`DownloadTorrentHandler`) solves the PoW on grab and returns the `.torrent`
-bytes; a refused PoW (`DonTorrentDownloadUnavailableError`) → `503` +
-`Retry-After`. Movie size/date come from the sheet's commented-out `Tamaño:` /
+the `/api` request origin in `getTorznabRssXml`. `GET /download/dontorrent`
+(`DonTorrentDownloadHandler`, route registered on `DONTORRENT_DOWNLOAD_PATH`)
+solves the PoW on grab and returns the `.torrent`
+bytes; a refused PoW (`DonTorrentDownloadUnavailableError`, a domain
+`DownloadUnavailableError`) → `503` + `Retry-After`; a non-torrent body →
+`NotATorrentError` from `DonTorrentScrapper.download` (both link modes). Movie size/date come from the sheet's commented-out `Tamaño:` /
 `Fecha:`; TV episodes have size 0 (Sonarr/Radarr skip the size check for 0).
 `eager` = old behaviour (magnet + exact size, one PoW per result). guid is
 `dontorrent:<tabla>:<id>` in both modes.

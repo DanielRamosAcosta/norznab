@@ -1,9 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
-import {
-  DonTorrentScrapper,
-  parseSheetDate,
-  parseSheetSize,
-} from "./DonTorrentScrapper.ts";
+import { DonTorrentScrapper, parseSheetDate } from "./DonTorrentScrapper.ts";
+import { NotATorrentError } from "./NotATorrentError.ts";
 import { DonTorrentDownloadUnavailableError } from "./DonTorrentDownloadUnavailableError.ts";
 import type {
   HttpClient,
@@ -166,11 +163,8 @@ describe("DonTorrentScrapper (dominio dinámico)", () => {
     }));
 
     const warn = vi.fn();
-    const logger: Logger = Object.assign(new LoggerNoop(), {
-      forClass: () => logger,
-      forMethod: () => logger,
-      warn,
-    });
+    // LoggerNoop's forClass/forMethod return `this`, so the spy survives.
+    const logger: Logger = Object.assign(new LoggerNoop(), { warn });
 
     const scrapper = new DonTorrentScrapper(
       http,
@@ -253,6 +247,16 @@ describe("DonTorrentScrapper (descarga con proof-of-work)", () => {
     ).rejects.toThrow(/captcha.*rate limited/);
   });
 
+  it("download() rechaza lo que no es un torrent (p. ej. una página de reto)", async () => {
+    const { http } = fakeHttp(() => html("<html>captcha</html>"));
+
+    await expect(
+      new DonTorrentScrapper(http).download(
+        "https://dontorrent.bargains/descargar.php?x=1",
+      ),
+    ).rejects.toBeInstanceOf(NotATorrentError);
+  });
+
   it("download() devuelve los bytes tal cual por el HttpClient inyectado", async () => {
     const { http, seen } = fakeHttp(() => ({
       body: Buffer.from("d8:announce"),
@@ -267,26 +271,17 @@ describe("DonTorrentScrapper (descarga con proof-of-work)", () => {
   });
 });
 
-describe("parseSheetSize / parseSheetDate (datos comentados en la ficha)", () => {
+describe("datos comentados en la ficha (tamaño y fecha)", () => {
   // Tal cual viene hoy en la ficha: tamaño y fecha dentro de un comentario.
   const SHEET = `
     <p><b class="bold">Fecha:</b> 2019-02-07</p>-->
     <!--<p class="mb-0"><b class="bold">Tamaño:</b> 27,3 GB</p>--></div>`;
 
-  it("lee el tamaño con coma decimal y lo pasa a bytes", () => {
-    expect(parseSheetSize(SHEET)).toBe(Math.round(27.3 * 1024 ** 3));
-    expect(parseSheetSize("<b>Tamaño:</b> 700 MB")).toBe(700 * 1024 ** 2);
-    expect(parseSheetSize("<b>Tama&ntilde;o:</b> 1.024,5 MB")).toBe(
-      Math.round(1024.5 * 1024 ** 2),
-    );
-  });
-
   it("lee la fecha", () => {
     expect(parseSheetDate(SHEET)).toBe("2019-02-07");
   });
 
-  it("devuelve null cuando no están", () => {
-    expect(parseSheetSize("<p>nada</p>")).toBeNull();
+  it("devuelve null cuando no está la fecha", () => {
     expect(parseSheetDate("<p>nada</p>")).toBeNull();
   });
 

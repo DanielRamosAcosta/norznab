@@ -7,6 +7,7 @@ import type {
 } from "../../domain/http/RouteDecider.ts";
 import type { Logger } from "../../domain/services/Logger.ts";
 import { LoggerNoop } from "../../domain/services/LoggerNoop.ts";
+import { errorMessage } from "../../domain/utils/errorMessage.ts";
 
 /** Contract of laliga-proxy's `GET /v1/route?host=<host>` endpoint. */
 export const RouteAdviceSchema = z
@@ -94,12 +95,13 @@ export class ProxyAdvisorRouteDecider implements RouteDecider {
     const cached = this.cache.get(host);
     if (cached && this.now() < cached.expiresAt) return cached.advice;
 
-    // Cache the in-flight promise so a burst of requests asks only once; the
-    // real expiry is set once the answer (or failure) is known.
+    // Cache the in-flight promise so a burst of requests asks only once; it
+    // expires once the answer (or failure) says for how long it holds.
     const entry: CacheEntry = {
       expiresAt: Number.POSITIVE_INFINITY,
-      advice: this.fetchAdvice(host, (ttlMs) => {
+      advice: this.fetchAdvice(host).then(({ advice, ttlMs }) => {
         entry.expiresAt = this.now() + ttlMs;
+        return advice;
       }),
     };
     this.cache.set(host, entry);
@@ -108,8 +110,7 @@ export class ProxyAdvisorRouteDecider implements RouteDecider {
 
   private async fetchAdvice(
     host: string,
-    expireIn: (ttlMs: number) => void,
-  ): Promise<RouteAdvice | null> {
+  ): Promise<{ advice: RouteAdvice | null; ttlMs: number }> {
     const url = `${this.advisorUrl}/v1/route?host=${encodeURIComponent(host)}`;
     try {
       const response = await this.http.send({
@@ -124,7 +125,7 @@ export class ProxyAdvisorRouteDecider implements RouteDecider {
       const advice = RouteAdviceSchema.parse(
         JSON.parse(response.body.toString("utf8")),
       );
-      expireIn(maxAgeMs(response.headers) ?? this.defaultMaxAgeMs);
+      const ttlMs = maxAgeMs(response.headers) ?? this.defaultMaxAgeMs;
 
       if (advice.updated_at !== null) {
         const ageMs = this.now() - Date.parse(advice.updated_at);
@@ -134,7 +135,7 @@ export class ProxyAdvisorRouteDecider implements RouteDecider {
             updatedAt: advice.updated_at,
             ageMs,
           });
-          return null;
+          return { advice: null, ttlMs };
         }
       }
 
@@ -144,14 +145,13 @@ export class ProxyAdvisorRouteDecider implements RouteDecider {
         blocked: advice.blocked,
         matchedNetwork: advice.matched_network,
       });
-      return advice;
+      return { advice, ttlMs };
     } catch (error) {
-      expireIn(this.failureBackoffMs);
       this.logger.warn("route advisor unavailable, using circuit breaker", {
         host,
-        err: error instanceof Error ? error.message : String(error),
+        err: errorMessage(error),
       });
-      return null;
+      return { advice: null, ttlMs: this.failureBackoffMs };
     }
   }
 }

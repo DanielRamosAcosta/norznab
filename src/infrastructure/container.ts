@@ -10,7 +10,7 @@ import { DonTorrentScrapperLocalCache } from "../domain/providers/dontorrent/cli
 import { EliteTorrentScrapper } from "../domain/providers/elitetorrent/client/EliteTorrentScrapper.ts";
 import { EliteTorrentMovieAdapter } from "../domain/providers/elitetorrent/EliteTorrentMovieAdapter.ts";
 import { RequestHandler } from "../domain/handlers/RequestHandler.ts";
-import { DownloadTorrentHandler } from "../domain/handlers/DownloadTorrentHandler.ts";
+import { DonTorrentDownloadHandler } from "../domain/providers/dontorrent/DonTorrentDownloadHandler.ts";
 import {
   DeferredDonTorrentLinker,
   EagerDonTorrentLinker,
@@ -37,26 +37,23 @@ export const container = new Container({
 container.bind(Token.TMDB).toDynamicValue(TMDB.create);
 container.bind(Token.TVMAZE).toDynamicValue(TVMaze.create);
 
-// Transport for the SNI-blocked sources (DonTorrent, EliteTorrent): the ISP
-// resets their TCP TLS handshakes, QUIC is not inspected.
-container.bind(Token.HTTP3_CLIENT).toDynamicValue(async (context) => {
-  const logger = await context.getAsync<Logger>(Token.LOGGER);
-  return new QuicoHttp3Client(config.HTTP3_TIMEOUT_MS, logger);
-});
-
-// Transport of the torrent sources: HTTP/3 direct by default. With a
-// FALLBACK_PROXY_URL, a router sends blocked hosts through that proxy (TCP over
-// the VPN dodges both the SNI and the LaLiga IP blocks); with a
+// Transport of the torrent sources (DonTorrent, EliteTorrent), shared by both:
+// HTTP/3, because the ISP resets their TCP TLS handshakes by SNI and QUIC is
+// not inspected; redirects followed on top, so each hop is routed on its own.
+// With a FALLBACK_PROXY_URL, a router sends blocked hosts through that proxy
+// (TCP over the VPN dodges both the SNI and the LaLiga IP blocks); with a
 // ROUTE_ADVISOR_URL too, it asks the proxy up front which hosts are blocked.
 container.bind(Token.SOURCE_HTTP_CLIENT).toDynamicValue(async (context) => {
-  const [http3, logger] = await Promise.all([
-    context.getAsync<HttpClient>(Token.HTTP3_CLIENT),
-    context.getAsync<Logger>(Token.LOGGER),
-  ]);
+  const logger = await context.getAsync<Logger>(Token.LOGGER);
   if (!config.FALLBACK_PROXY_URL) {
-    return http3;
+    return new FollowRedirectsHttpClient(
+      new QuicoHttp3Client(config.HTTP3_TIMEOUT_MS, logger),
+    );
   }
 
+  // With a proxy to fall back to, a failed HTTP/3 attempt goes straight to it:
+  // quico's own retries would only delay that (3 × timeout during a block).
+  const http3 = new QuicoHttp3Client(config.HTTP3_TIMEOUT_MS, logger, 0);
   const breaker = new CircuitBreakerRouteDecider({
     openMs: config.ROUTE_BREAKER_OPEN_MS,
     logger,
@@ -70,19 +67,21 @@ container.bind(Token.SOURCE_HTTP_CLIENT).toDynamicValue(async (context) => {
       )
     : breaker;
 
-  return new RoutingHttpClient(
-    decider,
-    http3,
-    new UndiciHttpClient({
-      proxyUrl: config.FALLBACK_PROXY_URL,
-      timeoutMs: config.FALLBACK_PROXY_TIMEOUT_MS,
-    }),
-    logger,
+  return new FollowRedirectsHttpClient(
+    new RoutingHttpClient(
+      decider,
+      http3,
+      new UndiciHttpClient({
+        proxyUrl: config.FALLBACK_PROXY_URL,
+        timeoutMs: config.FALLBACK_PROXY_TIMEOUT_MS,
+      }),
+      logger,
+    ),
   );
 });
 
-// DonTorrent — source transport + redirect following (the domain is learned from 301s)
-// + a concurrency cap so a search's fan-out does not trip Cloudflare's 429s.
+// DonTorrent — source transport (its domain is learned from the 301s) + a
+// concurrency cap so a search's fan-out does not trip Cloudflare's 429s.
 container.bind(Token.DONTORRENT_SCRAPPER).toDynamicValue(async (context) => {
   const [http, logger] = await Promise.all([
     context.getAsync<HttpClient>(Token.SOURCE_HTTP_CLIENT),
@@ -90,10 +89,7 @@ container.bind(Token.DONTORRENT_SCRAPPER).toDynamicValue(async (context) => {
   ]);
   return new DonTorrentScrapperLocalCache(
     new DonTorrentScrapper(
-      new ConcurrencyLimitHttpClient(
-        new FollowRedirectsHttpClient(http),
-        config.DON_TORRENT_MAX_CONCURRENCY,
-      ),
+      new ConcurrencyLimitHttpClient(http, config.DON_TORRENT_MAX_CONCURRENCY),
       config.DON_TORRENT_BASE_URL,
       logger,
     ),
@@ -122,11 +118,7 @@ container.bind(Token.ELITETORRENT_SCRAPPER).toDynamicValue(async (context) => {
     context.getAsync<HttpClient>(Token.SOURCE_HTTP_CLIENT),
     context.getAsync<Logger>(Token.LOGGER),
   ]);
-  return new EliteTorrentScrapper(
-    new FollowRedirectsHttpClient(http),
-    config.ELITE_TORRENT_BASE_URL,
-    logger,
-  );
+  return new EliteTorrentScrapper(http, config.ELITE_TORRENT_BASE_URL, logger);
 });
 container
   .bind(Token.MOVIE_ADAPTER)
@@ -137,5 +129,5 @@ container.bind(Token.LOGGER).toDynamicValue(LoggerPino.create);
 // Domain
 container.bind(Token.REQUEST_HANDLER).toDynamicValue(RequestHandler.create);
 container
-  .bind(Token.DOWNLOAD_TORRENT_HANDLER)
-  .toDynamicValue(DownloadTorrentHandler.create);
+  .bind(Token.DONTORRENT_DOWNLOAD_HANDLER)
+  .toDynamicValue(DonTorrentDownloadHandler.create);

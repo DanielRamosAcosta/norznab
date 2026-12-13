@@ -1,28 +1,25 @@
+import { DownloadUnavailableError } from "../../../models/DownloadUnavailableError.ts";
+
+interface PowRefusal {
+  status?: string;
+  error?: string;
+  message?: string;
+  waitMinutes?: number;
+}
+
 /**
- * DonTorrent refused to hand out a download: its proof-of-work validation
- * answered without a `download_url` — typically `captcha_required` once an IP
- * has used up its download quota. Retrying later (or from another IP) helps;
- * retrying right away does not.
+ * DonTorrent's proof-of-work validation answered without a `download_url` —
+ * typically `captcha_required` once an IP has used up its download quota.
  */
-export class DonTorrentDownloadUnavailableError extends Error {
+export class DonTorrentDownloadUnavailableError extends DownloadUnavailableError {
   readonly status: string | undefined;
   /** How long the site says to wait, when it says. */
   readonly waitMinutes: number | undefined;
 
-  constructor(params: {
-    status?: string;
-    error?: string;
-    message?: string;
-    waitMinutes?: number;
-  }) {
+  constructor(params: PowRefusal) {
     super(
-      "Error performing pow validation: " +
-        JSON.stringify({
-          status: params.status,
-          error: params.error,
-          message: params.message,
-          waitMinutes: params.waitMinutes,
-        }),
+      "Error performing pow validation: " + JSON.stringify(params),
+      (params.waitMinutes ?? 5) * 60,
     );
     this.name = "DonTorrentDownloadUnavailableError";
     this.status = params.status;

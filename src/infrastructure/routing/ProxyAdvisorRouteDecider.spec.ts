@@ -41,7 +41,7 @@ function advisor(reply: Reply) {
     async send(request) {
       seen.push(request);
       if (reply === "down") {
-        throw new HttpConnectionError(request.url, "ECONNREFUSED");
+        throw new HttpConnectionError("ECONNREFUSED");
       }
       return {
         status: reply.status,

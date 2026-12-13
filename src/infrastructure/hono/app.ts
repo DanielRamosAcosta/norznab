@@ -17,10 +17,11 @@ import type { RequestHandler } from "../../domain/handlers/RequestHandler.ts";
 import { loggerPinoOptions } from "../../domain/services/LoggerPinoOptions.ts";
 import {
   DonTorrentDownloadQuerySchema,
-  type DownloadTorrentHandler,
-} from "../../domain/handlers/DownloadTorrentHandler.ts";
-import { DonTorrentDownloadUnavailableError } from "../../domain/providers/dontorrent/client/DonTorrentDownloadUnavailableError.ts";
-import { ProviderSource } from "../../domain/providers/ProviderSource.ts";
+  type DonTorrentDownloadHandler,
+} from "../../domain/providers/dontorrent/DonTorrentDownloadHandler.ts";
+import { DONTORRENT_DOWNLOAD_PATH } from "../../domain/providers/dontorrent/DonTorrentLinker.ts";
+import { DownloadUnavailableError } from "../../domain/models/DownloadUnavailableError.ts";
+import { errorMessage } from "../../domain/utils/errorMessage.ts";
 
 /** ASCII-only for `filename=`, the real name in RFC 5987 `filename*=`. */
 function contentDisposition(filename: string): string {
@@ -48,32 +49,30 @@ export const app = new Hono()
       "Content-Type": "application/xml; charset=UTF-8",
     });
   })
-  .get("/download/:source", async (c) => {
-    if (c.req.param("source") !== ProviderSource.DONTORRENT) {
-      return c.text("Unknown source", 404);
-    }
+  // Deferred DonTorrent links (the only source that defers its downloads).
+  .get(DONTORRENT_DOWNLOAD_PATH, async (c) => {
     const query = DonTorrentDownloadQuerySchema.safeParse(c.req.query());
     if (!query.success) {
       return c.text("Invalid download link", 400);
     }
 
-    const handler = await c.var.container.getAsync<DownloadTorrentHandler>(
-      Token.DOWNLOAD_TORRENT_HANDLER,
+    const handler = await c.var.container.getAsync<DonTorrentDownloadHandler>(
+      Token.DONTORRENT_DOWNLOAD_HANDLER,
     );
     try {
-      const file = await handler.handleDonTorrent(query.data);
+      const file = await handler.handle(query.data);
       return c.body(new Uint8Array(file.body), 200, {
         "Content-Type": "application/x-bittorrent",
         "Content-Disposition": contentDisposition(file.filename),
       });
     } catch (error) {
       c.var.logger.error(error);
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorMessage(error);
       // Quota / captcha: retrying later helps, so say when. The \*arr marks
       // the grab as failed and can try another release meanwhile.
-      if (error instanceof DonTorrentDownloadUnavailableError) {
+      if (error instanceof DownloadUnavailableError) {
         return c.text(message, 503, {
-          "Retry-After": String((error.waitMinutes ?? 5) * 60),
+          "Retry-After": String(error.retryAfterSeconds),
         });
       }
       return c.text(message, 502);

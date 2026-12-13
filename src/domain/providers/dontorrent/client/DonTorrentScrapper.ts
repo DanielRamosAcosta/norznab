@@ -12,6 +12,9 @@ import type {
 } from "./models/DonTorrentPageable.ts";
 import type { DonTorrent } from "./DonTorrent.ts";
 import { DonTorrentDownloadUnavailableError } from "./DonTorrentDownloadUnavailableError.ts";
+import { NotATorrentError } from "./NotATorrentError.ts";
+import { parseSpanishSize } from "../../utils/parseSpanishSize.ts";
+import { BROWSER_USER_AGENT } from "../../utils/browserUserAgent.ts";
 import type {
   HttpClient,
   HttpRequest,
@@ -19,9 +22,6 @@ import type {
 } from "../../../http/HttpClient.ts";
 import type { Logger } from "../../../services/Logger.ts";
 import { LoggerNoop } from "../../../services/LoggerNoop.ts";
-
-const USER_AGENT =
-  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:147.0) Gecko/20100101 Firefox/147.0";
 
 /**
  * Scrapes DonTorrent through an injected {@link HttpClient}.
@@ -53,7 +53,7 @@ export class DonTorrentScrapper implements DonTorrent {
   private async send(request: HttpRequest): Promise<HttpResponse> {
     const response = await this.http.send({
       ...request,
-      headers: { "user-agent": USER_AGENT, ...request.headers },
+      headers: { "user-agent": BROWSER_USER_AGENT, ...request.headers },
     });
     this.observeDomain(response.url);
     if (response.status >= 400) {
@@ -65,8 +65,15 @@ export class DonTorrentScrapper implements DonTorrent {
   }
 
   private async html(request: HttpRequest): Promise<CheerioAPI> {
-    const response = await this.send(request);
-    return cheerio.load(response.body.toString("utf8"));
+    return (await this.page(request)).$;
+  }
+
+  /** The page parsed, plus its raw HTML (comments included). */
+  private async page(
+    request: HttpRequest,
+  ): Promise<{ $: CheerioAPI; raw: string }> {
+    const raw = (await this.send(request)).body.toString("utf8");
+    return { $: cheerio.load(raw), raw };
   }
 
   private async postJson<T>(path: string, payload: unknown): Promise<T> {
@@ -198,7 +205,7 @@ export class DonTorrentScrapper implements DonTorrent {
   }
 
   async getMovieMetadata(path: string): Promise<DonTorrentMovieMetadata> {
-    const $ = await this.html({ url: this.url(path) });
+    const { $, raw } = await this.page({ url: this.url(path) });
     const downloadButton = $("[data-content-id]").first();
     const contentId = parseInt(downloadButton.data("content-id") as string);
     const table = downloadButton.data("tabla") as string;
@@ -214,14 +221,13 @@ export class DonTorrentScrapper implements DonTorrent {
     // (`<!--<p><b>Tamaño:</b> 27,3 GB</p>-->`), so read the raw HTML: `.text()`
     // skips comments. Used when the torrent itself is not fetched (deferred
     // links); null if the site drops them.
-    const raw = $.html();
     return {
       contentId,
       table,
       title,
       year,
       format,
-      size: parseSheetSize(raw),
+      size: parseSpanishSize(raw),
       date: parseSheetDate(raw),
     };
   }
@@ -309,27 +315,14 @@ export class DonTorrentScrapper implements DonTorrent {
   }
 
   async download(url: string) {
-    const response = await this.send({ url });
-    return response.body;
+    const { body } = await this.send({ url });
+    // A 200 can still be an HTML challenge page: refuse it here, the one place
+    // that knows the body must be a torrent (bencoded dictionaries start "d").
+    if (body[0] !== 0x64) {
+      throw new NotATorrentError(url, body.subarray(0, 40).toString("utf8"));
+    }
+    return body;
   }
-}
-
-const SIZE_UNITS: Record<string, number> = {
-  KB: 1024,
-  MB: 1024 ** 2,
-  GB: 1024 ** 3,
-  TB: 1024 ** 4,
-};
-
-/** `Tamaño:</b> 27,3 GB` (Spanish decimal comma) → bytes. */
-export function parseSheetSize(html: string): number | null {
-  const match = html.match(
-    /Tama(?:ñ|&ntilde;|n)o:\s*(?:<\/b>)?\s*([\d.,]+)\s*([KMGT]B)/i,
-  );
-  if (!match) return null;
-  const value = parseFloat(match[1].replace(/\./g, "").replace(",", "."));
-  const unit = SIZE_UNITS[match[2].toUpperCase()];
-  return Number.isFinite(value) && unit ? Math.round(value * unit) : null;
 }
 
 /** `Fecha:</b> 2019-02-07` → the date as written (YYYY-MM-DD). */

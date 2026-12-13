@@ -14,7 +14,7 @@ function transport(behaviour: "ok" | "unreachable" | "boom" | 503) {
     async send(request) {
       seen.push(request);
       if (behaviour === "unreachable") {
-        throw new HttpConnectionError(request.url, "All protocols failed");
+        throw new HttpConnectionError("All protocols failed");
       }
       if (behaviour === "boom") throw new Error("bug");
       const status = behaviour === "ok" ? 200 : behaviour;

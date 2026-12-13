@@ -1,9 +1,9 @@
 import type { ResolutionContext } from "inversify";
 import { z } from "zod";
-import { Token } from "../Token.ts";
-import type { DonTorrentWrapper } from "../providers/dontorrent/DonTorrentWrapper.ts";
-import type { Logger } from "../services/Logger.ts";
-import { LoggerNoop } from "../services/LoggerNoop.ts";
+import { Token } from "../../Token.ts";
+import type { DonTorrentWrapper } from "./DonTorrentWrapper.ts";
+import type { Logger } from "../../services/Logger.ts";
+import { LoggerNoop } from "../../services/LoggerNoop.ts";
 
 /** Query of a deferred DonTorrent link (see `donTorrentDownloadPath`). */
 export const DonTorrentDownloadQuerySchema = z
@@ -22,23 +22,13 @@ export interface TorrentFile {
   body: Buffer;
 }
 
-/** The downloaded bytes are not a torrent (e.g. an HTML challenge page). */
-export class NotATorrentError extends Error {
-  constructor(url: string, firstBytes: string) {
-    super(
-      `Expected a .torrent from ${url}, got: ${JSON.stringify(firstBytes)}`,
-    );
-    this.name = "NotATorrentError";
-  }
-}
-
 /**
  * Resolves a deferred DonTorrent link when an \*arr grabs it: solves the PoW,
  * downloads the `.torrent` and hands its bytes back. Doing it here instead of
  * at search time costs one PoW per grab instead of one per search result —
  * DonTorrent caps downloads per IP and answers `captcha_required` past it.
  */
-export class DownloadTorrentHandler {
+export class DonTorrentDownloadHandler {
   private readonly donTorrent: DonTorrentWrapper;
   private readonly logger: Logger;
 
@@ -47,7 +37,7 @@ export class DownloadTorrentHandler {
       context.getAsync<DonTorrentWrapper>(Token.DONTORRENT_WRAPPER),
       context.getAsync<Logger>(Token.LOGGER),
     ]);
-    return new DownloadTorrentHandler(wrapper, logger);
+    return new DonTorrentDownloadHandler(wrapper, logger);
   }
 
   constructor(
@@ -55,18 +45,14 @@ export class DownloadTorrentHandler {
     logger: Logger = new LoggerNoop(),
   ) {
     this.donTorrent = donTorrent;
-    this.logger = logger.forClass(DownloadTorrentHandler.name);
+    this.logger = logger.forClass(DonTorrentDownloadHandler.name);
   }
 
-  async handleDonTorrent(query: DonTorrentDownloadQuery): Promise<TorrentFile> {
-    const url = await this.donTorrent.contentToUrl(query.id, query.tabla);
-    const body = await this.donTorrent.download(url);
-
-    // Bencoded torrents are dictionaries: they start with "d".
-    if (body[0] !== 0x64) {
-      throw new NotATorrentError(url, body.subarray(0, 40).toString("utf8"));
-    }
-
+  async handle(query: DonTorrentDownloadQuery): Promise<TorrentFile> {
+    const { url, body } = await this.donTorrent.fetchTorrent(
+      query.id,
+      query.tabla,
+    );
     const filename =
       new URL(url).searchParams.get("filename") ??
       `dontorrent-${query.tabla}-${query.id}.torrent`;
