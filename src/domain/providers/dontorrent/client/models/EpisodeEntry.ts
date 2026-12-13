@@ -4,10 +4,9 @@ import {
   SearchCriteriaSeason,
   type SearchCriteria,
 } from "../../Criterias.ts";
-import type { DonTorrentWrapper } from "../../DonTorrentWrapper.ts";
+import type { DonTorrentLinker } from "../../DonTorrentLinker.ts";
 import { toTorznabFormat } from "../../toTorznabFormat.ts";
 import type { DonTorrentFormat } from "./DonTorrentFormat.ts";
-import parseTorrent, { toMagnetURI } from "parse-torrent";
 import { SeasonEpisode } from "./SeasonEpisode.ts";
 import { SeasonEpisodeRange } from "./SeasonEpisodeRange.ts";
 import { SeasonRange } from "./SeasonRange.ts";
@@ -92,29 +91,25 @@ export abstract class EpisodeEntry {
   protected abstract extraProperties(): Partial<TorznabItemTV>;
 
   async toTorznab(
-    donTorrent: DonTorrentWrapper,
+    linker: DonTorrentLinker,
     showName: string,
   ): Promise<TorznabItemTV> {
-    const url = await donTorrent.contentToUrl(
+    const release = await linker.resolve(
       this.metadata.contentId,
       this.metadata.table,
     );
-    const buffer = await donTorrent.download(url);
-
-    const parsed = await parseTorrent(buffer);
-    const link = toMagnetURI(parsed);
-    const size = "length" in parsed ? (parsed.length ?? 0) : 0;
 
     const format = toTorznabFormat(this.format);
-
-    const pubDate = new Date(this.metadata.date).toUTCString();
 
     return {
       type: "tv",
       title: `${showName} ${this.formattedName()} ${format}`,
-      link,
-      pubDate,
-      size,
+      link: release.link,
+      guid: release.guid,
+      pubDate: this.metadata.toUTCDate(),
+      // Episode rows carry no size: unknown (0) unless the torrent was
+      // fetched. Sonarr skips its size check for 0 instead of rejecting.
+      size: release.size ?? 0,
       category: 5000,
       ...this.extraProperties(),
     };

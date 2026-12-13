@@ -4,13 +4,14 @@ import type { DonTorrent } from "./client/DonTorrent.ts";
 import { DonTorrentSearchResult } from "./client/models/DonTorrentSearchResult.ts";
 import { DonTorrentMediaType } from "./client/models/DonTorrentMediaType.ts";
 
+let pathSeq = 0;
 function page(hasNext: boolean, count = 1) {
   return {
     items: Array.from(
       { length: count },
       (_, i) =>
         new DonTorrentSearchResult(
-          `/pelicula/${i}/x`,
+          `/pelicula/${pathSeq++}/x${i}`,
           `x${i}`,
           DonTorrentMediaType.MOVIE,
         ),
@@ -19,9 +20,7 @@ function page(hasNext: boolean, count = 1) {
   };
 }
 
-function scrapperReturning(
-  search: DonTorrent["search"],
-): DonTorrent {
+function scrapperReturning(search: DonTorrent["search"]): DonTorrent {
   return { search } as DonTorrent;
 }
 
@@ -41,6 +40,18 @@ describe("DonTorrentWrapper.searchAll", () => {
     expect(search).toHaveBeenCalledTimes(3);
     // one gap between each pair of pages, none after the last
     expect(sleep).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops when a page brings no new paths (the site repeats its last page)", async () => {
+    const same = page(true, 5);
+    const search = vi.fn(async () => same);
+    const sleep = vi.fn(async () => {});
+
+    const wrapper = new DonTorrentWrapper(scrapperReturning(search), sleep);
+    const items = await wrapper.searchAll("bohemian rhapsody");
+
+    expect(items).toHaveLength(5);
+    expect(search).toHaveBeenCalledTimes(2);
   });
 
   it("stops at the depth cap even if the site keeps advertising more pages", async () => {

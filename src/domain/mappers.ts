@@ -52,19 +52,32 @@ function mapAttributes(item: TorznabItem) {
   ];
 }
 
-export const getTorznabRssXml = (items: TorznabItem[] = []): string => {
+/**
+ * A link starting with `/` points at norznab itself (a deferred download):
+ * resolve it against the origin the \*arr used to reach us, which is by
+ * definition reachable from it.
+ */
+function absoluteLink(link: string, baseUrl: string | undefined): string {
+  return baseUrl && link.startsWith("/") ? new URL(link, baseUrl).href : link;
+}
+
+export const getTorznabRssXml = (
+  items: TorznabItem[] = [],
+  baseUrl?: string,
+): string => {
   const itemsXml = items.map((item) => {
+    const link = absoluteLink(item.link, baseUrl);
     return {
       item: [
         { title: item.title },
-        { guid: item.link },
-        { link: item.link },
+        { guid: item.guid ?? link },
+        { link },
         ...(item.pubDate ? [{ pubDate: item.pubDate }] : []),
         ...(item.description ? [{ description: item.description }] : []),
         {
           enclosure: {
             _attrs: {
-              url: item.link,
+              url: link,
               length: item.size ?? 0,
               type: "application/x-bittorrent",
             },

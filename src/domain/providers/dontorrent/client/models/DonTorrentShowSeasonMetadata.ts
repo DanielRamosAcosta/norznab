@@ -8,6 +8,9 @@ export type DonTorrentShowSeasonMetadata = {
   episodes: DonTorrentEpisodeMetadata[];
 };
 
-export function toEntries(metadata: DonTorrentShowSeasonMetadata) {
-  return metadata.episodes.map((e) => EpisodeEntry.parse(e, metadata.format));
+export function toEntry(
+  episode: DonTorrentEpisodeMetadata,
+  format: DonTorrentFormat,
+) {
+  return EpisodeEntry.parse(episode, format);
 }

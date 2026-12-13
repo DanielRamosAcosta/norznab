@@ -1,34 +1,22 @@
 import quico from "quico";
-import type { Logger } from "../../services/Logger.ts";
-import { LoggerNoop } from "../../services/LoggerNoop.ts";
-
-export interface Http3Response {
-  status: number;
-  httpVersion: string;
-  headers: Record<string, string | string[] | undefined>;
-  body: Buffer;
-}
-
-export interface Http3RequestOptions {
-  hostname: string;
-  path: string;
-  method?: string;
-  headers?: Record<string, string | number>;
-  body?: string | Buffer;
-}
+import type {
+  HttpClient,
+  HttpRequest,
+  HttpResponse,
+} from "../../domain/http/HttpClient.ts";
+import { HttpConnectionError } from "../../domain/http/HttpConnectionError.ts";
+import type { Logger } from "../../domain/services/Logger.ts";
+import { LoggerNoop } from "../../domain/services/LoggerNoop.ts";
 
 /**
- * HTTP client abstraction used to reach EliteTorrent over HTTP/3 (QUIC).
+ * {@link HttpClient} over HTTP/3 (QUIC), for the SNI-blocked sources.
  *
- * EliteTorrent is blocked at the ISP level via plaintext-SNI DPI on TCP, which
- * resets any TLS handshake to that domain. QUIC (UDP/443) is not affected, so
- * we speak HTTP/3 to bypass the block without a browser or curl.
+ * The ISP resets any TCP TLS handshake whose plaintext SNI names a blocked
+ * domain (DonTorrent, EliteTorrent, privtr.ee — verified from both the Mac and
+ * the NAS). QUIC (UDP/443) is not inspected, so HTTP/3 reaches them directly.
+ * Redirects are NOT followed — wrap it in {@link FollowRedirectsHttpClient}.
  */
-export interface Http3Client {
-  send(options: Http3RequestOptions): Promise<Http3Response>;
-}
-
-export class QuicoHttp3Client implements Http3Client {
+export class QuicoHttp3Client implements HttpClient {
   private readonly timeout: number;
   private readonly retries: number;
   private readonly logger: Logger;
@@ -52,7 +40,7 @@ export class QuicoHttp3Client implements Http3Client {
     this.logger = logger.forClass(QuicoHttp3Client.name);
   }
 
-  async send(options: Http3RequestOptions): Promise<Http3Response> {
+  async send(request: HttpRequest): Promise<HttpResponse> {
     const id = ++QuicoHttp3Client.counter;
     let lastError: unknown;
 
@@ -70,7 +58,7 @@ export class QuicoHttp3Client implements Http3Client {
     // ("All protocols failed", multi-second stalls); a bounded retry recovers.
     for (let attempt = 0; attempt <= this.retries; attempt++) {
       try {
-        return await this.attempt(options, id, attempt);
+        return await this.attempt(request, id, attempt);
       } catch (error) {
         lastError = error;
         if (attempt < this.retries) {
@@ -88,7 +76,11 @@ export class QuicoHttp3Client implements Http3Client {
       }
     }
 
-    throw lastError;
+    // quico only fails before an HTTP answer (connect, QUIC handshake,
+    // timeout), so every final failure is a connection error.
+    const message =
+      lastError instanceof Error ? lastError.message : String(lastError);
+    throw new HttpConnectionError(request.url, message, { cause: lastError });
   }
 
   /**
@@ -119,35 +111,38 @@ export class QuicoHttp3Client implements Http3Client {
   }
 
   private attempt(
-    options: Http3RequestOptions,
+    request: HttpRequest,
     id: number,
     attempt: number,
-  ): Promise<Http3Response> {
-    const method = options.method ?? "GET";
+  ): Promise<HttpResponse> {
+    const method = request.method ?? "GET";
+    const url = new URL(request.url);
     const startedAt = Date.now();
     const meta = {
       id,
       attempt,
       method,
-      host: options.hostname,
-      path: options.path,
+      host: url.hostname,
+      path: url.pathname + url.search,
     };
     this.logger.debug("h3 request →", meta);
 
     return new Promise((resolve, reject) => {
       const chunks: Buffer[] = [];
 
-      const headers = Object.fromEntries(
-        Object.entries(options.headers ?? {}).map(([key, value]) => [
-          key,
-          String(value),
-        ]),
-      );
+      const headers: Record<string, string> = { ...request.headers };
+      if (
+        request.body !== undefined &&
+        !Object.keys(headers).some((k) => k.toLowerCase() === "content-length")
+      ) {
+        headers["content-length"] = String(Buffer.byteLength(request.body));
+      }
 
       const req = quico.request(
         {
-          hostname: options.hostname,
-          path: options.path,
+          hostname: url.hostname,
+          port: url.port ? Number(url.port) : undefined,
+          path: url.pathname + url.search,
           method,
           headers,
         },
@@ -165,7 +160,7 @@ export class QuicoHttp3Client implements Http3Client {
             });
             resolve({
               status: res.statusCode ?? 0,
-              httpVersion: res.httpVersion,
+              url: request.url,
               headers: res.headers,
               body,
             });
@@ -195,8 +190,8 @@ export class QuicoHttp3Client implements Http3Client {
 
       req.on("error", onError);
 
-      if (options.body !== undefined) {
-        req.write(options.body);
+      if (request.body !== undefined) {
+        req.write(request.body);
       }
       req.end();
     });
