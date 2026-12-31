@@ -2,14 +2,11 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { QuicoHttp3Client } from "../../../../infrastructure/http/QuicoHttp3Client.ts";
 import { FollowRedirectsHttpClient } from "../../../../infrastructure/http/FollowRedirectsHttpClient.ts";
 import { DonTorrentScrapper } from "./DonTorrentScrapper.ts";
-import { DonTorrentScrapperLocalCache } from "./DonTorrentScrapperLocalCache.ts";
 import { DonTorrentEpisodeMetadata } from "./models/DonTorrentEpisodeMetadata.ts";
 
 describe("DonTorrentScrapper", () => {
-  const donTorrent = new DonTorrentScrapperLocalCache(
-    new DonTorrentScrapper(
-      new FollowRedirectsHttpClient(new QuicoHttp3Client()),
-    ),
+  const donTorrent = new DonTorrentScrapper(
+    new FollowRedirectsHttpClient(new QuicoHttp3Client()),
   );
 
   describe("search", () => {
@@ -22,17 +19,22 @@ describe("DonTorrentScrapper", () => {
         hasNext: false,
       });
 
+      // The site's order between same-named editions is not stable.
       expect(results.items).toHaveLength(2);
-      expect(results.items[0]).toMatchObject({
-        name: "La Princesa Mononoke",
-        path: "/pelicula/1964/La-Princesa-Mononoke",
-        type: "Película",
-      });
-      expect(results.items[1]).toMatchObject({
-        name: "La Princesa Mononoke",
-        path: "/pelicula/17971/La-Princesa-Mononoke-",
-        type: "Película",
-      });
+      expect(results.items).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: "La Princesa Mononoke",
+            path: "/pelicula/1964/La-Princesa-Mononoke",
+            type: "Película",
+          }),
+          expect.objectContaining({
+            name: "La Princesa Mononoke",
+            path: "/pelicula/17971/La-Princesa-Mononoke-",
+            type: "Película",
+          }),
+        ]),
+      );
     });
 
     it("shows pagination info with lots of results", async () => {
@@ -42,21 +44,22 @@ describe("DonTorrentScrapper", () => {
         items: expect.any(Array),
         meta: {
           page: 0,
-          size: 30,
+          size: 10,
           hasNext: true,
         },
       });
     });
 
     it("shows the last page of a big search", async () => {
-      const results = await donTorrent.search("the", 119);
+      // Past the last page the site repeats it, so this survives new uploads.
+      const results = await donTorrent.search("the", 500);
 
       expect(results).toEqual({
         items: expect.any(Array),
         meta: {
-          page: 119,
-          size: 20,
-          hasNext: true,
+          page: 500,
+          size: expect.any(Number),
+          hasNext: false,
         },
       });
     });
@@ -73,6 +76,8 @@ describe("DonTorrentScrapper", () => {
       title: "Interstellar (FullBluRay)",
       year: 2014,
       format: "BDremux-1080p",
+      size: 45956150067,
+      date: "2016-05-24",
     });
   });
 

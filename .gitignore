@@ -4,5 +4,3 @@ docker
 .DS_Store
 .env
 .serena
-data.json
-*data.json
