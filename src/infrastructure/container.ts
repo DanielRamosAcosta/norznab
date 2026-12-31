@@ -6,7 +6,6 @@ import { DonTorrentScrapper } from "../domain/providers/dontorrent/client/DonTor
 import { DonTorrentWrapper } from "../domain/providers/dontorrent/DonTorrentWrapper.ts";
 import { DonTorrentTVAdapter } from "../domain/providers/dontorrent/DonTorrentTVAdapter.ts";
 import { DonTorrentMovieAdapter } from "../domain/providers/dontorrent/DonTorrentMovieAdapter.ts";
-import { DonTorrentScrapperLocalCache } from "../domain/providers/dontorrent/client/DonTorrentScrapperLocalCache.ts";
 import { EliteTorrentScrapper } from "../domain/providers/elitetorrent/client/EliteTorrentScrapper.ts";
 import { EliteTorrentMovieAdapter } from "../domain/providers/elitetorrent/EliteTorrentMovieAdapter.ts";
 import { RequestHandler } from "../domain/handlers/RequestHandler.ts";
@@ -151,13 +150,11 @@ container.bind(Token.DONTORRENT_SCRAPPER).toDynamicValue(async (context) => {
     ),
     context.getAsync<Logger>(Token.LOGGER),
   ]);
-  return new DonTorrentScrapperLocalCache(
-    new DonTorrentScrapper(
-      new ConcurrencyLimitHttpClient(http, config.DON_TORRENT_MAX_CONCURRENCY),
-      domain,
-      logger,
-      (learned) => void domains.remember(learned),
-    ),
+  return new DonTorrentScrapper(
+    new ConcurrencyLimitHttpClient(http, config.DON_TORRENT_MAX_CONCURRENCY),
+    domain,
+    logger,
+    (learned) => void domains.remember(learned),
   );
 });
 container
